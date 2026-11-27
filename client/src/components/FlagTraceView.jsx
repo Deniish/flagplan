@@ -23,14 +23,12 @@ export default function FlagTraceView({
 
   const explainAbortRef = useRef(null)
 
-  // Sync if user clicked a dot from the matrix
   useEffect(() => {
     if (selectedUserId) {
       setUserId(selectedUserId)
     }
   }, [selectedUserId])
 
-  // Load / search identities list from server
   useEffect(() => {
     let active = true
     const timer = setTimeout(() => {
@@ -55,7 +53,6 @@ export default function FlagTraceView({
     }
   }, [searchQuery])
 
-  // Fast trace evaluation whenever userId or environment changes
   useEffect(() => {
     if (!userId) return
     let active = true
@@ -87,7 +84,6 @@ export default function FlagTraceView({
     }
   }, [userId, selectedEnvKey])
 
-  // Async Gemini explanation whenever user, environment, or selected feature changes
   useEffect(() => {
     if (!traceData?.user || !traceData?.evaluations) return
 
@@ -135,71 +131,69 @@ export default function FlagTraceView({
   const user = traceData?.user
 
   return (
-    <div className="space-y-6">
-      {/* Stationary Header */}
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-2xs sm:flex-row sm:items-center">
-        <div className="flex items-start gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700">
-            <IconSearch className="h-4 w-4" />
+    <div className="space-y-5" aria-live="polite">
+      {/* Sub-header */}
+      <div className="mac-panel flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-[17px] font-semibold tracking-tight text-[var(--text-primary)]">
+              Identity evaluation trace
+            </h2>
+            {selectedEnvName && (
+              <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--text-secondary)]">
+                {selectedEnvName}
+              </span>
+            )}
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                FlagTrace: Identity Evaluation Inspector
-              </h2>
-              {selectedEnvName && (
-                <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                  {selectedEnvName}
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Inspect why a specific user sees each flag state with rule chain tracing and plain-English diagnosis.
-            </p>
-          </div>
+          <p className="mt-0.5 text-[13px] text-[var(--text-secondary)]">
+            Search any identity to inspect every evaluated flag and its deciding rule.
+          </p>
         </div>
 
         <button
+          type="button"
           onClick={onBackToSimulator}
-          className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 sm:self-auto"
+          className="inline-flex min-h-[44px] items-center gap-1.5 self-start rounded-xl border border-[var(--border-strong)] px-3.5 text-[13px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] sm:self-auto"
         >
-          <IconArrowLeft className="h-3.5 w-3.5" />
-          Back to Simulator
+          <IconArrowLeft className="h-4 w-4" />
+          Back to Plan
         </button>
       </div>
 
-      {/* Main Split Grid */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        {/* Left: Stationary Identity Selector Box */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+        {/* Left Identity Selector */}
+        <div className="mac-panel p-4">
           <div className="flex items-center justify-between">
-            <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Select Identity
+            <label htmlFor="trace-search" className="text-[13px] font-semibold text-[var(--text-primary)]">
+              Identities
             </label>
-            <span className="font-mono text-[10px] text-slate-400">1,200 users</span>
+            <span className="font-mono text-[11px] tabular-nums text-[var(--text-tertiary)]">
+              1,200 total
+            </span>
           </div>
 
           <div className="relative mt-2.5">
-            <IconSearch className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <IconSearch className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-tertiary)]" />
             <input
+              id="trace-search"
               type="text"
-              placeholder="Search ID, name, region, plan..."
+              placeholder="Search ID, name, region, plan…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50/50 py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:outline-hidden"
+              className="mac-input min-h-[44px] w-full pl-9 pr-3 text-[13px]"
             />
           </div>
 
-          <div className="mt-3 max-h-[460px] space-y-1 overflow-y-auto pr-1">
+          <div className="mt-3 max-h-[480px] space-y-1 overflow-y-auto pr-1">
             {isIdentitiesLoading ? (
-              [1, 2, 3, 4, 5, 6, 7].map((i) => (
-                <div key={i} className="rounded-lg p-2.5">
+              [1, 2, 3, 4, 5, 6].map((i) => (
+                <div key={i} className="rounded-xl p-2.5">
                   <Skeleton className="h-4 w-3/4" />
                   <Skeleton className="mt-1.5 h-3 w-1/2" />
                 </div>
               ))
             ) : identities.length === 0 ? (
-              <p className="py-8 text-center text-xs text-slate-400">
+              <p className="py-8 text-center text-[13px] text-[var(--text-tertiary)]">
                 No identities match &ldquo;{searchQuery}&rdquo;
               </p>
             ) : (
@@ -208,26 +202,27 @@ export default function FlagTraceView({
                 return (
                   <button
                     key={idObj.id}
+                    type="button"
                     onClick={() => setUserId(idObj.id)}
-                    className={`w-full rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                    className={`min-h-[44px] w-full rounded-xl px-3 py-2 text-left text-[13px] transition-colors ${
                       isSelected
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-700 hover:bg-slate-100'
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     <div className="flex items-center justify-between font-medium">
                       <span>{idObj.name}</span>
                       <span
-                        className={`font-mono text-[10px] ${
-                          isSelected ? 'text-slate-300' : 'text-slate-400'
+                        className={`font-mono text-[11px] ${
+                          isSelected ? 'text-white/80' : 'text-[var(--text-tertiary)]'
                         }`}
                       >
                         {idObj.id}
                       </span>
                     </div>
                     <div
-                      className={`mt-0.5 flex items-center gap-1.5 text-[10px] ${
-                        isSelected ? 'text-slate-300' : 'text-slate-500'
+                      className={`mt-0.5 flex items-center gap-1.5 text-[11px] ${
+                        isSelected ? 'text-white/80' : 'text-[var(--text-secondary)]'
                       }`}
                     >
                       <span className="capitalize">{idObj.traits.plan}</span>
@@ -236,9 +231,7 @@ export default function FlagTraceView({
                       {idObj.traits.beta_tester === 'true' && (
                         <>
                           <span>&bull;</span>
-                          <span className={isSelected ? 'text-amber-300' : 'text-amber-600 font-medium'}>
-                            Beta
-                          </span>
+                          <span>Beta</span>
                         </>
                       )}
                     </div>
@@ -249,10 +242,10 @@ export default function FlagTraceView({
           </div>
         </div>
 
-        {/* Right: Stationary Boxes with Internal Skeleton Loaders */}
+        {/* Right Detail Panels */}
         <div className="space-y-4 lg:col-span-2">
-          {/* Box 1: User Identity Profile Card */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+          {/* Identity Card */}
+          <div className="mac-panel p-5">
             {isTraceLoading || !user ? (
               <div className="space-y-4">
                 <div className="flex items-start justify-between">
@@ -262,7 +255,7 @@ export default function FlagTraceView({
                   </div>
                   <Skeleton className="h-6 w-20 rounded-full" />
                 </div>
-                <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-100 bg-slate-50 p-3 sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-3 rounded-xl bg-[var(--bg-panel-subtle)] p-3 sm:grid-cols-4">
                   {[1, 2, 3, 4].map((i) => (
                     <div key={i} className="space-y-1.5">
                       <Skeleton className="h-3 w-14" />
@@ -273,52 +266,54 @@ export default function FlagTraceView({
               </div>
             ) : (
               <>
-                <div className="flex items-start justify-between">
+                <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-600">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]">
                       <IconUser className="h-5 w-5" />
                     </div>
                     <div>
-                      <h3 className="font-display text-base font-bold text-slate-900">{user.name}</h3>
-                      <div className="font-mono text-xs text-slate-500">
+                      <h3 className="text-[16px] font-semibold text-[var(--text-primary)]">
+                        {user.name}
+                      </h3>
+                      <div className="font-mono text-[12px] text-[var(--text-tertiary)]">
                         {user.id} &bull; {user.email}
                       </div>
                     </div>
                   </div>
                   <span
-                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase ${
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase ${
                       user.traits.plan === 'paid'
-                        ? 'border-teal-200 bg-teal-50 text-teal-700'
-                        : 'border-slate-200 bg-slate-50 text-slate-600'
+                        ? 'bg-[#30d158]/15 text-[var(--sem-on-text)]'
+                        : 'bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]'
                     }`}
                   >
-                    {user.traits.plan} Plan
+                    {user.traits.plan} plan
                   </span>
                 </div>
 
-                <div className="mt-4 grid grid-cols-2 gap-3 rounded-lg border border-slate-100 bg-slate-50/70 p-3 text-xs sm:grid-cols-4">
+                <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-[var(--bg-panel-subtle)] p-3.5 text-[13px] sm:grid-cols-4">
                   <div>
-                    <span className="text-[11px] text-slate-400">Region</span>
-                    <div className="mt-0.5 font-semibold uppercase text-slate-800">
+                    <span className="text-[11px] text-[var(--text-tertiary)]">Region</span>
+                    <div className="mt-0.5 font-semibold uppercase text-[var(--text-primary)]">
                       {user.traits.region}
                     </div>
                   </div>
                   <div>
-                    <span className="text-[11px] text-slate-400">Beta Tester</span>
-                    <div className="mt-0.5 font-semibold text-slate-800">
-                      {user.traits.beta_tester === 'true' ? 'Opted In' : 'Standard'}
+                    <span className="text-[11px] text-[var(--text-tertiary)]">Beta tester</span>
+                    <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
+                      {user.traits.beta_tester === 'true' ? 'Opted in' : 'Standard'}
                     </div>
                   </div>
                   <div>
-                    <span className="text-[11px] text-slate-400">Subscriber</span>
-                    <div className="mt-0.5 font-semibold text-slate-800">
+                    <span className="text-[11px] text-[var(--text-tertiary)]">Subscriber</span>
+                    <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
                       {user.traits.is_subscriber === 'true' ? 'Active' : 'No'}
                     </div>
                   </div>
                   <div>
-                    <span className="text-[11px] text-slate-400">Account Value</span>
-                    <div className="mt-0.5 font-semibold tabular-nums text-slate-800">
-                      ${user.traits.mrr}/mo MRR
+                    <span className="text-[11px] text-[var(--text-tertiary)]">Account MRR</span>
+                    <div className="mt-0.5 font-semibold tabular-nums text-[var(--text-primary)]">
+                      ${user.traits.mrr}/mo
                     </div>
                   </div>
                 </div>
@@ -326,22 +321,22 @@ export default function FlagTraceView({
             )}
           </div>
 
-          {/* Box 2: Gemini Diagnosis Card */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          {/* Diagnosis Card */}
+          <div className="mac-panel p-5">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
               <div className="flex items-center gap-2">
-                <IconActivity className="h-4 w-4 text-slate-700" />
-                <h4 className="font-display text-sm font-semibold text-slate-900">
-                  Trace Diagnosis
+                <IconActivity className="h-4 w-4 text-[var(--accent)]" />
+                <h4 className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  Rule explanation
                 </h4>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 {!isTraceLoading && !isExplainLoading && aiDiagnosis && (
-                  <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                  <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
                     {aiDiagnosis.aiSource === 'gemini' ? 'Gemini' : 'Rule-based fallback'}
                   </span>
                 )}
-                <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700">
+                <span className="rounded-md bg-[var(--bg-panel-subtle)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--text-primary)]">
                   {selectedFeature}
                 </span>
               </div>
@@ -351,25 +346,25 @@ export default function FlagTraceView({
               <div className="mt-3 space-y-2.5">
                 <Skeleton className="h-4 w-full" />
                 <Skeleton className="h-4 w-5/6" />
-                <div className="pt-1 flex gap-2">
+                <div className="flex gap-2 pt-1">
                   <Skeleton className="h-5 w-24" />
                   <Skeleton className="h-5 w-44" />
                 </div>
               </div>
             ) : (
               <>
-                <p className="mt-3 text-xs leading-relaxed text-slate-700">
+                <p className="mt-3 text-[13px] leading-relaxed text-[var(--text-primary)]">
                   {aiDiagnosis?.aiExplanation ||
                     'Select any flag below to inspect the evaluation decision chain.'}
                 </p>
 
                 {aiDiagnosis?.ruleChain && aiDiagnosis.ruleChain.length > 0 && (
                   <div className="mt-3 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                    <span className="text-slate-400">Decision Chain:</span>
+                    <span className="text-[var(--text-tertiary)]">Chain:</span>
                     {aiDiagnosis.ruleChain.map((step, idx) => (
                       <span
                         key={idx}
-                        className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700"
+                        className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] px-2 py-0.5 text-[var(--text-secondary)]"
                       >
                         {step}
                       </span>
@@ -380,28 +375,28 @@ export default function FlagTraceView({
             )}
           </div>
 
-          {/* Box 3: Evaluated Flags Table */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+          {/* Evaluated Flags Table */}
+          <div className="mac-panel p-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <IconFlag className="h-4 w-4 text-slate-700" />
-                <h4 className="font-display text-sm font-semibold text-slate-900">
-                  Evaluated Flags
+                <IconFlag className="h-4 w-4 text-[var(--text-secondary)]" />
+                <h4 className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  Evaluated flags
                 </h4>
               </div>
-              <span className="text-[11px] text-slate-400">Click any row to explain rule</span>
+              <span className="text-[12px] text-[var(--text-tertiary)]">Select a row to explain</span>
             </div>
 
-            <div className="mt-3 overflow-x-auto text-xs">
+            <div className="mt-3 overflow-x-auto text-[13px]">
               <table className="w-full text-left">
                 <thead>
-                  <tr className="border-b border-slate-100 text-[11px] uppercase tracking-wider text-slate-400">
-                    <th className="pb-2.5 font-semibold">Flag Key</th>
-                    <th className="pb-2.5 font-semibold">State</th>
-                    <th className="pb-2.5 font-semibold">Decision Reason</th>
+                  <tr className="border-b border-[var(--border-hairline)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+                    <th className="pb-2.5">Flag</th>
+                    <th className="pb-2.5">State</th>
+                    <th className="pb-2.5">Deciding rule</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-[var(--border-hairline)]">
                   {isTraceLoading || !traceData?.evaluations
                     ? [1, 2, 3, 4, 5, 6, 7].map((i) => (
                         <tr key={i}>
@@ -423,31 +418,31 @@ export default function FlagTraceView({
                             key={ev.featureId}
                             onClick={() => setSelectedFeature(ev.featureName)}
                             className={`cursor-pointer transition-colors ${
-                              isRowActive
-                                ? 'bg-slate-100/90 font-medium'
-                                : 'hover:bg-slate-50'
+                              isRowActive ? 'bg-[var(--bg-selected)]' : 'hover:bg-[var(--bg-hover)]'
                             }`}
                           >
-                            <td className="py-2.5 pr-4 font-mono text-slate-900">
+                            <td className="py-3 pr-4 font-mono text-[12px] font-medium text-[var(--text-primary)]">
                               {ev.featureName}
                             </td>
-                            <td className="py-2.5 pr-4">
+                            <td className="py-3 pr-4">
                               <span
-                                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                                   ev.enabled
-                                    ? 'border-teal-200 bg-teal-50 text-teal-700'
-                                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                                    ? 'bg-[#30d158]/15 text-[var(--sem-on-text)]'
+                                    : 'bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]'
                                 }`}
                               >
                                 <span
                                   className={`h-1.5 w-1.5 rounded-full ${
-                                    ev.enabled ? 'bg-teal-600' : 'bg-slate-400'
+                                    ev.enabled ? 'bg-[#30d158]' : 'bg-[var(--text-tertiary)]'
                                   }`}
                                 />
-                                {ev.enabled ? 'ENABLED' : 'DISABLED'}
+                                {ev.enabled ? 'Enabled' : 'Disabled'}
                               </span>
                             </td>
-                            <td className="py-2.5 text-slate-600">{ev.reason}</td>
+                            <td className="py-3 text-[12px] text-[var(--text-secondary)]">
+                              {ev.reason}
+                            </td>
                           </tr>
                         )
                       })}

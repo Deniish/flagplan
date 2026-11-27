@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
-import { IconActivity, IconRefresh } from './Icons'
+import { IconActivity, IconRefresh, IconLock } from './Icons'
 import { Skeleton } from './Skeleton'
 
 export default function ActivityView({ adminPin, onChangeAdminPin, onReverted, addToast }) {
@@ -69,64 +69,69 @@ export default function ActivityView({ adminPin, onChangeAdminPin, onReverted, a
   }
 
   const badgeStyle = (eventType) => {
-    if (eventType === 'applied') return 'border-teal-200 bg-teal-50 text-teal-700'
-    if (eventType === 'approved') return 'border-sky-200 bg-sky-50 text-sky-700'
-    if (eventType === 'reverted') return 'border-amber-200 bg-amber-50 text-amber-700'
+    if (eventType === 'applied') return 'bg-[#30d158]/15 text-[var(--sem-on-text)]'
+    if (eventType === 'approved') return 'bg-[#0a84ff]/15 text-[var(--accent)]'
+    if (eventType === 'reverted') return 'bg-[#ff9f0a]/15 text-[var(--sem-hold-text)]'
     if (eventType === 'rejected' || eventType === 'expired') {
-      return 'border-red-200 bg-red-50 text-red-700'
+      return 'bg-[#ff453a]/15 text-[var(--sem-off-text)]'
     }
-    return 'border-slate-200 bg-slate-50 text-slate-600'
+    return 'bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]'
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-2xs sm:flex-row sm:items-center">
+    <div className="space-y-4" aria-live="polite">
+      <div className="mac-panel flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
         <div className="flex items-start gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]">
             <IconActivity className="h-4 w-4" />
           </div>
           <div>
-            <h2 className="font-display text-lg font-bold text-slate-900">
-              Audit Activity Log
+            <h2 className="text-[17px] font-semibold tracking-tight text-[var(--text-primary)]">
+              Activity timeline
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Chronological record of proposals, approvals, live Flagsmith writes, and reverts.
+            <p className="mt-0.5 text-[13px] text-[var(--text-secondary)]">
+              Proposals, approvals, Flagsmith publishes, and reverts recorded on the server.
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <input
-            type="password"
-            value={adminPin}
-            onChange={(e) => onChangeAdminPin(e.target.value)}
-            placeholder="Admin PIN for reverts"
-            className="w-40 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-hidden"
-          />
+          <div className="relative">
+            <IconLock className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-tertiary)]" />
+            <input
+              type="password"
+              value={adminPin}
+              onChange={(e) => onChangeAdminPin(e.target.value)}
+              placeholder="Admin PIN"
+              aria-label="Admin PIN for reverts"
+              className="mac-input min-h-[44px] w-40 pl-8 pr-3 text-[13px]"
+            />
+          </div>
           <button
             type="button"
             onClick={loadActivity}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             title="Refresh activity"
+            aria-label="Refresh activity timeline"
           >
-            <IconRefresh className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            <IconRefresh className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+      <div className="mac-panel p-5">
         {isLoading ? (
           <div className="space-y-3">
             {[1, 2, 3, 4].map((i) => (
-              <Skeleton key={i} className="h-14 w-full rounded-lg" />
+              <Skeleton key={i} className="h-14 w-full rounded-xl" />
             ))}
           </div>
         ) : events.length === 0 ? (
-          <div className="py-12 text-center text-xs text-slate-400">
-            No proposal or apply events recorded yet.
+          <div className="py-12 text-center text-[13px] text-[var(--text-tertiary)]">
+            No proposals or Flagsmith updates recorded yet.
           </div>
         ) : (
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[var(--border-hairline)]">
             {events.map((ev) => (
               <div
                 key={ev.id}
@@ -135,17 +140,19 @@ export default function ActivityView({ adminPin, onChangeAdminPin, onReverted, a
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${badgeStyle(ev.eventType)}`}
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${badgeStyle(ev.eventType)}`}
                     >
                       {ev.eventType}
                     </span>
-                    <span className="font-mono text-xs font-semibold text-slate-900">
+                    <span className="font-mono text-[13px] font-semibold text-[var(--text-primary)]">
                       {ev.featureName}
                     </span>
-                    <span className="text-[11px] text-slate-400">in {ev.envName}</span>
+                    <span className="text-[12px] text-[var(--text-tertiary)]">
+                      in {ev.envName}
+                    </span>
                   </div>
-                  <p className="text-xs text-slate-600">{ev.summary}</p>
-                  <div className="font-mono text-[10px] text-slate-400">
+                  <p className="text-[13px] text-[var(--text-secondary)]">{ev.summary}</p>
+                  <div className="font-mono text-[11px] text-[var(--text-tertiary)]">
                     {ev.timestamp} &bull; Proposal {ev.proposalId?.slice(0, 12)}
                   </div>
                 </div>
@@ -155,14 +162,14 @@ export default function ActivityView({ adminPin, onChangeAdminPin, onReverted, a
                     type="button"
                     disabled={revertingId === ev.proposalId}
                     onClick={() => handleRevert(ev.proposalId)}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                    className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--sem-off)]/30 bg-[var(--sem-off)]/10 px-4 text-[13px] font-semibold text-[var(--sem-off-text)] transition-colors hover:bg-[var(--sem-off)]/15 disabled:opacity-50"
                   >
                     <IconRefresh
-                      className={`h-3.5 w-3.5 ${
+                      className={`h-4 w-4 ${
                         revertingId === ev.proposalId ? 'animate-spin' : ''
                       }`}
                     />
-                    {revertingId === ev.proposalId ? 'Reverting...' : 'Revert'}
+                    {revertingId === ev.proposalId ? 'Reverting…' : 'Revert'}
                   </button>
                 )}
               </div>

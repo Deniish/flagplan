@@ -15,10 +15,11 @@ import {
   IconArrowRight,
   IconRefresh,
   IconLayers,
+  IconFlag,
 } from './components/Icons'
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('simulator') // 'simulator' | 'trace' | 'activity'
+  const [activeTab, setActiveTab] = useState('plan') // 'plan' | 'trace' | 'activity'
   const [overview, setOverview] = useState(null)
   const [isOverviewLoading, setIsOverviewLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -33,7 +34,7 @@ export default function App() {
   const [activeSegmentOverride, setActiveSegmentOverride] = useState('')
   const [rolloutPercentage, setRolloutPercentage] = useState(100)
 
-  // Agent prompt state (Track 02: Turn a feature request into a flagged rollout)
+  // Agent prompt state
   const [agentPrompt, setAgentPrompt] = useState('')
   const [agentReasoning, setAgentReasoning] = useState(null)
   const [isAgentThinking, setIsAgentThinking] = useState(false)
@@ -44,10 +45,10 @@ export default function App() {
   const [aiReview, setAiReview] = useState(null)
   const [isAiLoading, setIsAiLoading] = useState(false)
 
-  // FlagTrace selected user
+  // Trace selected user
   const [traceUserId, setTraceUserId] = useState('usr_0001')
 
-  // Proposal & Apply Modal state
+  // Proposal & Approval Sheet state
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false)
   const [activeProposal, setActiveProposal] = useState(null)
   const [isCreatingProposal, setIsCreatingProposal] = useState(false)
@@ -74,7 +75,6 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id))
   }, [])
 
-  // Fetch Flagsmith Project Overview
   const fetchOverview = useCallback(
     async (forceRefresh = false) => {
       try {
@@ -83,7 +83,7 @@ export default function App() {
 
         const res = await fetch(`/api/flagsmith/overview${forceRefresh ? '?refresh=1' : ''}`)
         if (!res.ok) {
-          const errData = await res.json()
+          const errData = await res.json().catch(() => ({}))
           throw new Error(errData.error || 'Failed to fetch project data')
         }
         const data = await res.json()
@@ -96,7 +96,7 @@ export default function App() {
         if (forceRefresh) {
           addToast({
             title: 'Synced with Flagsmith',
-            description: `Loaded latest flag states for ${data.project?.name || 'project'}.`,
+            description: `Loaded live states for ${data.project?.name || 'project'}.`,
             type: 'success',
           })
         }
@@ -114,7 +114,6 @@ export default function App() {
     fetchOverview(false)
   }, [fetchOverview])
 
-  // Active environment & feature derived helpers
   const currentEnv = useMemo(() => {
     if (!overview?.environments) return null
     return overview.environments.find((e) => e.api_key === selectedEnvKey) || overview.environments[0]
@@ -154,7 +153,7 @@ export default function App() {
   }, [currentEnv, currentFeature, activeSegmentOverride, proposedEnabled, rolloutPercentage])
 
   const applyDisabledReason = useMemo(() => {
-    if (overview?.demoMode) return 'Demo mode is active (read-only).'
+    if (overview?.demoMode) return 'Demo mode is read-only.'
     if (!proposedChange) return 'Select a feature and environment first.'
     if (proposedChange.type !== 'ENV_DEFAULT' || proposedChange.segmentId != null) {
       return 'Segment overrides are preview-only for now.'
@@ -165,7 +164,6 @@ export default function App() {
     return ''
   }, [proposedChange, overview?.demoMode])
 
-  // Switch Environment with clear toast notification
   const handleEnvironmentChange = (newEnvKey) => {
     setSelectedEnvKey(newEnvKey)
     const targetEnv = overview?.environments?.find((e) => e.api_key === newEnvKey)
@@ -178,13 +176,12 @@ export default function App() {
 
       addToast({
         title: `Switched to ${targetEnv.name}`,
-        description: `${onCount} of ${overview.features?.length || 0} flags live ON. "${currentFeature?.name || 'Selected flag'}" is currently ${featState?.enabled ? 'ON' : 'OFF'}.`,
+        description: `${onCount} of ${overview.features?.length || 0} flags enabled. "${currentFeature?.name || 'Flag'}" is ${featState?.enabled ? 'enabled' : 'disabled'}.`,
         type: 'info',
       })
     }
   }
 
-  // Switch Target Feature Flag with instant feedback toast
   const handleFeatureChange = (newFeatureId) => {
     setSelectedFeatureId(newFeatureId)
     const feat = overview?.features?.find((f) => f.id === Number(newFeatureId))
@@ -193,13 +190,13 @@ export default function App() {
       const isOn = Boolean(state?.enabled)
       addToast({
         title: `Selected ${feat.name}`,
-        description: `Currently LIVE ${isOn ? 'ON' : 'OFF'} in ${currentEnv.name}.`,
+        description: `Currently ${isOn ? 'enabled' : 'disabled'} in ${currentEnv.name}.`,
         type: 'info',
       })
     }
   }
 
-  // Fast simulation + Debounced async Gemini AI review
+  // Fast simulation + debounced async AI review
   useEffect(() => {
     if (!currentFeature || !currentEnv || !overview) return
 
@@ -212,7 +209,6 @@ export default function App() {
       rolloutPercentage: proposedEnabled ? rolloutPercentage : 100,
     }
 
-    // 1. Fast local simulation (< 10ms)
     const runFastSim = async () => {
       if (!simResults) setIsSimulating(true)
       try {
@@ -227,7 +223,6 @@ export default function App() {
           setSimResults(data)
           setIsSimulating(false)
 
-          // 2. Trigger debounced async AI safety assessment
           if (aiAbortRef.current) aiAbortRef.current.abort()
           const controller = new AbortController()
           aiAbortRef.current = controller
@@ -279,7 +274,6 @@ export default function App() {
     overview,
   ])
 
-  // Step 3: Create server-side proposal before opening approval dialog
   const handleOpenApplyModal = async () => {
     if (!proposedChange || applyDisabledReason) return
     setApplyResult(null)
@@ -312,7 +306,6 @@ export default function App() {
     }
   }
 
-  // Step 3: Approve stored proposal (server enforces PIN, expiry, and conflict check)
   const handleConfirmApply = async () => {
     if (!activeProposal || !adminPin.trim()) return
     setIsApplying(true)
@@ -328,7 +321,7 @@ export default function App() {
         setActiveProposal(data.proposal)
         addToast({
           title: `Published ${currentFeature.name}`,
-          description: `Flag updated to ${data.proposal?.change?.enabled ? 'ENABLED' : 'DISABLED'} in ${currentEnv.name}.`,
+          description: `Flag updated to ${data.proposal?.change?.enabled ? 'enabled' : 'disabled'} in ${currentEnv.name}.`,
           type: 'success',
         })
         await fetchOverview(true)
@@ -350,7 +343,6 @@ export default function App() {
     }
   }
 
-  // Step 3: Revert an applied proposal
   const handleRevertApplied = async () => {
     if (!activeProposal || !adminPin.trim()) return
     setIsReverting(true)
@@ -387,7 +379,6 @@ export default function App() {
     }
   }
 
-  // Handle natural-language agent prompt (Track 02)
   const handleExecuteAgentPrompt = async (promptText) => {
     const textToRun = promptText || agentPrompt
     if (!textToRun.trim()) return
@@ -400,8 +391,8 @@ export default function App() {
         body: JSON.stringify({ prompt: textToRun }),
       })
 
+      const parsed = await res.json()
       if (res.ok) {
-        const parsed = await res.json()
         setAgentReasoning(parsed)
 
         if (parsed.targetFeature && overview?.features) {
@@ -430,15 +421,21 @@ export default function App() {
 
         addToast({
           title: 'Rollout plan configured',
-          description: `Agent targeted "${parsed.targetFeature}" (${parsed.rolloutPercentage}% exposure).`,
+          description: `Targeted "${parsed.targetFeature}" (${parsed.rolloutPercentage}% exposure).`,
           type: 'success',
+        })
+      } else {
+        addToast({
+          title: 'Agent rejected prompt',
+          description: parsed.error || 'Could not process rollout prompt.',
+          type: 'error',
         })
       }
     } catch (err) {
       console.error('Agent prompt error:', err)
       addToast({
         title: 'Agent error',
-        description: 'Could not parse rollout prompt.',
+        description: 'Could not reach agent endpoint.',
         type: 'error',
       })
     } finally {
@@ -456,19 +453,23 @@ export default function App() {
     })
   }
 
+  const pageTitle =
+    activeTab === 'plan' ? 'Plan' : activeTab === 'trace' ? 'Trace' : 'Activity'
+
   if (error) {
     return (
       <div className="mx-auto max-w-lg px-6 py-20 text-center">
-        <div className="rounded-xl border border-red-200 bg-white p-6 text-slate-900 shadow-xs">
-          <h2 className="font-display text-lg font-bold text-red-700">
-            Flagsmith Connection Failed
+        <div className="mac-panel p-6">
+          <h2 className="text-[19px] font-semibold text-[var(--sem-off-text)]">
+            Flagsmith connection failed
           </h2>
-          <p className="mt-2 text-xs leading-relaxed text-slate-600">{error}</p>
+          <p className="mt-2 text-[13px] text-[var(--text-secondary)]">{error}</p>
           <button
+            type="button"
             onClick={() => fetchOverview(true)}
-            className="mt-4 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            className="mt-4 min-h-[44px] rounded-xl bg-[var(--accent)] px-5 text-[14px] font-semibold text-white hover:bg-[var(--accent-hover)]"
           >
-            Retry Connection
+            Retry connection
           </button>
         </div>
       </div>
@@ -476,408 +477,408 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#f6f7f9] text-slate-900">
-      {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 font-mono text-xs font-bold text-white">
-              FP
+    <div className="flex min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Translucent macOS Left Sidebar */}
+      <aside className="mac-chrome sticky top-0 hidden h-screen w-56 shrink-0 flex-col justify-between border-r border-[var(--border-hairline)] p-4 lg:flex">
+        <div className="space-y-6">
+          <div className="flex items-center gap-2.5 px-2 pt-1">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent)] text-white shadow-xs">
+              <IconFlag className="h-4 w-4" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="font-display text-base font-bold tracking-tight text-slate-900">
-                  FlagPlan
-                </h1>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-teal-700">
-                  <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />
-                  Live Sync
-                </span>
+            <div className="min-w-0">
+              <div className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+                FlagPlan
               </div>
-              <p className="text-[11px] text-slate-500">
-                Pre-flight simulator &amp; safe rollout engine for Flagsmith
-              </p>
+              <div className="truncate text-[11px] text-[var(--text-tertiary)]">
+                {overview?.project?.name || 'Connecting…'}
+              </div>
             </div>
           </div>
 
-          {/* Center Tabs: Simulator vs FlagTrace vs Activity */}
-          <nav className="flex rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 text-xs font-medium">
-            <button
-              onClick={() => setActiveTab('simulator')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 transition-all ${
-                activeTab === 'simulator'
-                  ? 'bg-white font-semibold text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <IconSliders className="h-3.5 w-3.5" />
-              Simulator
-            </button>
-            <button
-              onClick={() => setActiveTab('trace')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 transition-all ${
-                activeTab === 'trace'
-                  ? 'bg-white font-semibold text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <IconSearch className="h-3.5 w-3.5" />
-              FlagTrace
-            </button>
-            <button
-              onClick={() => setActiveTab('activity')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 transition-all ${
-                activeTab === 'activity'
-                  ? 'bg-white font-semibold text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <IconActivity className="h-3.5 w-3.5" />
-              Activity
-            </button>
-          </nav>
-
-          {/* Environment Switcher & Refresh */}
-          <div className="flex items-center gap-2.5 text-xs">
-            {isOverviewLoading ? (
-              <div className="flex items-center gap-2">
-                <Skeleton className="h-7 w-28" />
-                <Skeleton className="h-8 w-32" />
-              </div>
-            ) : (
-              <>
-                <div className="hidden md:block text-right">
-                  <div className="font-semibold text-slate-800">{overview?.project?.name}</div>
-                  <div className="text-[10px] tabular-nums text-slate-500">
-                    {activeFlagsCount}/{overview?.features?.length || 0} flags ON &bull;{' '}
-                    {overview?.segments?.length || 0} segments
-                  </div>
-                </div>
-
-                <div className="relative flex items-center">
-                  <IconLayers className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-500" />
-                  <select
-                    value={selectedEnvKey}
-                    onChange={(e) => handleEnvironmentChange(e.target.value)}
-                    aria-label="Select environment"
-                    className="rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs font-medium text-slate-900 shadow-2xs focus:border-slate-900 focus:outline-hidden"
-                  >
-                    {overview?.environments?.map((env) => (
-                      <option key={env.id} value={env.api_key}>
-                        {env.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
+          <nav className="space-y-1" aria-label="Main navigation">
+            {[
+              { id: 'plan', label: 'Plan', icon: IconSliders },
+              { id: 'trace', label: 'Trace', icon: IconSearch },
+              { id: 'activity', label: 'Activity', icon: IconActivity },
+            ].map((item) => {
+              const Icon = item.icon
+              const isActive = activeTab === item.id
+              return (
                 <button
+                  key={item.id}
                   type="button"
-                  onClick={() => fetchOverview(true)}
-                  disabled={isRefreshing}
-                  title="Sync latest state from Flagsmith"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 shadow-2xs transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-[14px] font-medium transition-colors duration-200 ${
+                    isActive
+                      ? 'bg-[var(--bg-selected)] font-semibold text-[var(--accent)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
                 >
-                  <IconRefresh className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
                 </button>
-              </>
-            )}
+              )
+            })}
+          </nav>
+        </div>
+
+        <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3 text-[12px]">
+          <div className="flex items-center justify-between px-2 text-[var(--text-secondary)]">
+            <span>Status</span>
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--sem-on-text)]">
+              <span className="h-2 w-2 rounded-full bg-[#30d158]" />
+              {overview?.demoMode ? 'Demo' : 'Live'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between px-2 text-[var(--text-tertiary)] tabular-nums">
+            <span>Active flags</span>
+            <span>
+              {activeFlagsCount}/{overview?.features?.length || 0}
+            </span>
           </div>
         </div>
-      </header>
+      </aside>
 
-      {/* Main Content Area */}
-      <main className="mx-auto max-w-7xl px-6 py-6">
-        {activeTab === 'trace' ? (
-          <FlagTraceView
-            selectedUserId={traceUserId}
-            selectedEnvKey={selectedEnvKey}
-            selectedEnvName={currentEnv?.name}
-            onBackToSimulator={() => setActiveTab('simulator')}
-          />
-        ) : activeTab === 'activity' ? (
-          <ActivityView
-            adminPin={adminPin}
-            onChangeAdminPin={setAdminPin}
-            onReverted={() => fetchOverview(true)}
-            addToast={addToast}
-          />
-        ) : (
-          <div className="space-y-6">
-            {/* Release Engineering Agent Command Card */}
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700">
-                    <IconTerminal className="h-4 w-4" />
-                  </div>
-                  <div>
-                    <h2 className="font-display text-sm font-bold text-slate-900">
-                      Release Engineering Agent
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Describe a feature request or rollout goal in plain English to configure the simulation.
-                    </p>
-                  </div>
-                </div>
-                <span className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-600">
-                  Prompt to Rollout Plan
-                </span>
-              </div>
+      {/* Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Translucent Top Toolbar */}
+        <header className="mac-chrome sticky top-0 z-30 border-b border-[var(--border-hairline)]">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-3">
+            <div className="flex items-center gap-4">
+              <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.02em] text-[var(--text-primary)]">
+                {pageTitle}
+              </h1>
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  handleExecuteAgentPrompt()
-                }}
-                className="mt-4 flex flex-col gap-2 sm:flex-row"
-              >
-                <input
-                  type="text"
-                  maxLength={500}
-                  value={agentPrompt}
-                  onChange={(e) => setAgentPrompt(e.target.value)}
-                  placeholder="e.g. 'Roll out new_checkout to 30% of paying customers' or 'Enable dark_mode for beta testers'"
-                  className="flex-1 rounded-lg border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:outline-hidden"
-                />
-                <button
-                  type="submit"
-                  disabled={isAgentThinking || !agentPrompt.trim()}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {isAgentThinking ? (
-                    <>
-                      <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                      Planning...
-                    </>
-                  ) : (
-                    <>
-                      <span>Generate Plan</span>
-                      <IconArrowRight className="h-3.5 w-3.5" />
-                    </>
-                  )}
-                </button>
-              </form>
-
-              <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
-                <span className="font-medium text-slate-400">Examples:</span>
+              {/* Mobile Segmented Control */}
+              <nav className="flex rounded-lg bg-[var(--bg-panel-subtle)] p-0.5 text-[12px] font-medium lg:hidden">
                 {[
-                  'Roll out new_checkout to 30% of paying customers',
-                  'Enable ai_recommendations for beta testers',
-                  'Canary test: 15% rollout of fast_search',
-                ].map((sample) => (
+                  { id: 'plan', label: 'Plan' },
+                  { id: 'trace', label: 'Trace' },
+                  { id: 'activity', label: 'Activity' },
+                ].map((tab) => (
                   <button
-                    key={sample}
+                    key={tab.id}
                     type="button"
-                    onClick={() => {
-                      setAgentPrompt(sample)
-                      handleExecuteAgentPrompt(sample)
-                    }}
-                    className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-600 transition-colors hover:border-slate-300 hover:bg-white hover:text-slate-900"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`rounded-md px-3 py-1.5 transition-all ${
+                      activeTab === tab.id
+                        ? 'bg-[var(--bg-panel)] font-semibold text-[var(--text-primary)] shadow-2xs'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
                   >
-                    {sample}
+                    {tab.label}
                   </button>
                 ))}
-              </div>
+              </nav>
+            </div>
 
-              {agentReasoning && (
-                <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900">Agent Plan Synthesized</span>
-                    <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                      Source: {agentReasoning.aiSource === 'gemini' ? 'Gemini' : 'Rule-based fallback'}
-                    </span>
-                  </div>
-                  <p className="mt-1 leading-relaxed text-slate-600">
-                    {agentReasoning.agentThought}
-                  </p>
-                  {agentReasoning.experimentHypothesis && (
-                    <div className="mt-1.5 text-[11px] text-slate-500">
-                      <span className="font-medium text-slate-700">Hypothesis: </span>
-                      {agentReasoning.experimentHypothesis}
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
-
-            {/* Control Deck / Proposed Change Builder */}
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
-                <div>
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Configuration Diff
-                  </span>
-                  <h2 className="font-display text-base font-bold text-slate-900">
-                    Proposed Flag Change
-                  </h2>
-                </div>
-
-                {isOverviewLoading ? (
-                  <Skeleton className="h-6 w-40 rounded-full" />
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-slate-500">
-                      Live in {currentEnv?.name}:
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-                        currentFeatureState?.enabled
-                          ? 'border-teal-200 bg-teal-50 text-teal-700'
-                          : 'border-slate-200 bg-slate-50 text-slate-600'
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          currentFeatureState?.enabled ? 'bg-teal-600' : 'bg-slate-400'
-                        }`}
-                      />
-                      {currentFeatureState?.enabled ? 'ENABLED' : 'DISABLED'}
-                    </span>
-                  </div>
-                )}
-              </div>
-
+            {/* Toolbar Pickers */}
+            <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
               {isOverviewLoading ? (
-                <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  {[1, 2, 3, 4].map((i) => (
-                    <div key={i} className="space-y-2">
-                      <Skeleton className="h-3.5 w-28" />
-                      <Skeleton className="h-9 w-full rounded-lg" />
-                    </div>
-                  ))}
+                <div className="flex items-center gap-2">
+                  <Skeleton className="h-10 w-44 rounded-xl" />
+                  <Skeleton className="h-10 w-36 rounded-xl" />
                 </div>
               ) : (
-                <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  {/* Feature Selector */}
-                  <div>
-                    <label className="text-xs font-semibold text-slate-700">
-                      Target Feature Flag
-                    </label>
-                    <select
-                      value={selectedFeatureId}
-                      onChange={(e) => handleFeatureChange(e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs font-medium text-slate-900 shadow-2xs focus:border-slate-900 focus:outline-hidden"
-                    >
-                      {overview?.features?.map((f) => {
-                        const st = currentEnvStates.find((s) => s.feature === f.id)
-                        return (
-                          <option key={f.id} value={f.id}>
-                            {f.name} [{st?.enabled ? 'ON' : 'OFF'}]
-                          </option>
-                        )
-                      })}
-                    </select>
-                  </div>
-
-                  {/* Proposed State Toggle */}
-                  <div>
-                    <label className="text-xs font-semibold text-slate-700">
-                      Proposed Flag State
-                    </label>
-                    <div className="mt-1.5 flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setProposedEnabled(true)}
-                        className={`flex-1 rounded-lg border py-2 text-xs font-semibold transition-all ${
-                          proposedEnabled
-                            ? 'border-teal-600 bg-teal-600 text-white shadow-2xs'
-                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                        }`}
+                <>
+                  {activeTab === 'plan' && (
+                    <div className="relative flex items-center">
+                      <IconFlag className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+                      <select
+                        value={selectedFeatureId}
+                        onChange={(e) => handleFeatureChange(e.target.value)}
+                        aria-label="Select feature flag"
+                        className="mac-input min-h-[40px] pl-8 pr-3 font-mono text-[12px] font-medium"
                       >
-                        Turn ON
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setProposedEnabled(false)}
-                        className={`flex-1 rounded-lg border py-2 text-xs font-semibold transition-all ${
-                          !proposedEnabled
-                            ? 'border-red-600 bg-red-600 text-white shadow-2xs'
-                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        Turn OFF
-                      </button>
+                        {overview?.features?.map((f) => {
+                          const st = currentEnvStates.find((s) => s.feature === f.id)
+                          return (
+                            <option key={f.id} value={f.id}>
+                              {f.name} ({st?.enabled ? 'ON' : 'OFF'})
+                            </option>
+                          )
+                        })}
+                      </select>
                     </div>
-                  </div>
+                  )}
 
-                  {/* Segment Override Targeting */}
-                  <div>
-                    <label className="text-xs font-semibold text-slate-700">
-                      Target Segment Rule
-                    </label>
+                  <div className="relative flex items-center">
+                    <IconLayers className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--text-tertiary)]" />
                     <select
-                      value={activeSegmentOverride}
-                      onChange={(e) => setActiveSegmentOverride(e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 shadow-2xs focus:border-slate-900 focus:outline-hidden"
+                      value={selectedEnvKey}
+                      onChange={(e) => handleEnvironmentChange(e.target.value)}
+                      aria-label="Select environment"
+                      className="mac-input min-h-[40px] pl-8 pr-3 text-[13px] font-medium"
                     >
-                      <option value="">All Users (Environment Default)</option>
-                      {overview?.segments?.map((seg) => (
-                        <option key={seg.id} value={seg.id}>
-                          {seg.name}
+                      {overview?.environments?.map((env) => (
+                        <option key={env.id} value={env.api_key}>
+                          {env.name}
                         </option>
                       ))}
                     </select>
                   </div>
 
-                  {/* Interactive Staged Rollout Slider */}
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-semibold text-slate-700">
-                        Staged Rollout Exposure
-                      </label>
-                      <span className="font-mono text-xs font-semibold tabular-nums text-slate-900">
-                        {proposedEnabled ? `${rolloutPercentage}%` : '0%'}
+                  <button
+                    type="button"
+                    onClick={() => fetchOverview(true)}
+                    disabled={isRefreshing}
+                    title="Sync latest state from Flagsmith"
+                    aria-label="Sync with Flagsmith"
+                    className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    <IconRefresh className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Main Workspace */}
+        <main className="mx-auto w-full max-w-7xl flex-1 p-6">
+          {activeTab === 'trace' ? (
+            <FlagTraceView
+              selectedUserId={traceUserId}
+              selectedEnvKey={selectedEnvKey}
+              selectedEnvName={currentEnv?.name}
+              onBackToSimulator={() => setActiveTab('plan')}
+            />
+          ) : activeTab === 'activity' ? (
+            <ActivityView
+              adminPin={adminPin}
+              onChangeAdminPin={setAdminPin}
+              onReverted={() => fetchOverview(true)}
+              addToast={addToast}
+            />
+          ) : (
+            <div className="space-y-5">
+              {/* Calm Natural-Language Agent Input */}
+              <section className="mac-panel p-4">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    handleExecuteAgentPrompt()
+                  }}
+                  className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
+                >
+                  <div className="relative flex-1">
+                    <IconTerminal className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-tertiary)]" />
+                    <input
+                      type="text"
+                      maxLength={500}
+                      value={agentPrompt}
+                      onChange={(e) => setAgentPrompt(e.target.value)}
+                      placeholder="Ask FlagPlan to plan a rollout (e.g. Roll out new_checkout to 30% of paying customers)…"
+                      aria-label="Natural language rollout prompt"
+                      className="mac-input min-h-[44px] w-full pl-10 pr-3.5 text-[14px]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={isAgentThinking || !agentPrompt.trim()}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                  >
+                    {isAgentThinking ? (
+                      <>
+                        <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                        Planning…
+                      </>
+                    ) : (
+                      <>
+                        <span>Draft plan</span>
+                        <IconArrowRight className="h-4 w-4" />
+                      </>
+                    )}
+                  </button>
+                </form>
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12px]">
+                  <span className="mr-1 text-[var(--text-tertiary)]">Presets:</span>
+                  {[
+                    'Roll out new_checkout to 30% of paying customers',
+                    'Enable ai_recommendations for beta testers',
+                    'Canary test: 15% rollout of fast_search',
+                  ].map((sample) => (
+                    <button
+                      key={sample}
+                      type="button"
+                      onClick={() => {
+                        setAgentPrompt(sample)
+                        handleExecuteAgentPrompt(sample)
+                      }}
+                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] px-2.5 py-1 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                    >
+                      {sample}
+                    </button>
+                  ))}
+                </div>
+
+                {agentReasoning && (
+                  <div className="mt-3 rounded-xl bg-[var(--bg-panel-subtle)] p-3.5 text-[13px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        Agent proposal
+                      </span>
+                      <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                        {agentReasoning.aiSource === 'gemini' ? 'Gemini' : 'Rule-based fallback'}
                       </span>
                     </div>
-                    <div className="mt-2.5 flex items-center gap-2.5">
-                      <input
-                        type="range"
-                        min="1"
-                        max="100"
-                        value={proposedEnabled ? rolloutPercentage : 0}
-                        disabled={!proposedEnabled}
-                        onChange={(e) => setRolloutPercentage(Number(e.target.value))}
-                        className="clean-slider w-full disabled:opacity-40"
-                        aria-label="Staged rollout percentage"
-                      />
-                    </div>
-                    <div className="mt-1 flex justify-between text-[10px] text-slate-400 tabular-nums">
-                      <span>1% Canary</span>
-                      <span>50%</span>
-                      <span>100% Full</span>
-                    </div>
+                    <p className="mt-1 text-[var(--text-secondary)]">
+                      {agentReasoning.agentThought}
+                    </p>
                   </div>
+                )}
+              </section>
+
+              {/* Main Plan Split: Center Dot Matrix + Right Inspector */}
+              <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+                <div className="xl:col-span-8">
+                  <DotMatrix
+                    dots={simResults?.dots || []}
+                    summary={simResults?.summary}
+                    isLoading={isOverviewLoading || isSimulating}
+                    onSelectUser={handleSelectUserFromCanvas}
+                  />
                 </div>
-              )}
-            </section>
 
-            {/* KPI Metrics & Segment Breakdown */}
-            <SegmentImpactBar
-              summary={simResults?.summary}
-              segmentImpact={simResults?.segmentImpact}
-              isLoading={isOverviewLoading || isSimulating}
-            />
+                {/* Right Inspector */}
+                <aside className="space-y-4 xl:col-span-4">
+                  {/* Proposed Configuration Inspector */}
+                  <div className="mac-panel p-4">
+                    <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-3">
+                      <div>
+                        <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">
+                          Configuration
+                        </h3>
+                        <p className="font-mono text-[11px] text-[var(--text-tertiary)]">
+                          {currentFeature?.name || '—'} in {currentEnv?.name || '—'}
+                        </p>
+                      </div>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          currentFeatureState?.enabled
+                            ? 'bg-[#30d158]/15 text-[var(--sem-on-text)]'
+                            : 'bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        Live: {currentFeatureState?.enabled ? 'ON' : 'OFF'}
+                      </span>
+                    </div>
 
-            {/* Hero Dot Matrix Canvas */}
-            <DotMatrix
-              dots={simResults?.dots || []}
-              isLoading={isOverviewLoading || isSimulating}
-              onSelectUser={handleSelectUserFromCanvas}
-            />
+                    {isOverviewLoading ? (
+                      <div className="mt-4 space-y-3">
+                        <Skeleton className="h-11 w-full rounded-xl" />
+                        <Skeleton className="h-11 w-full rounded-xl" />
+                        <Skeleton className="h-8 w-full rounded-xl" />
+                      </div>
+                    ) : (
+                      <div className="mt-3.5 space-y-4 text-[13px]">
+                        {/* macOS Switch Row */}
+                        <div className="flex min-h-[44px] items-center justify-between">
+                          <div>
+                            <div className="font-medium text-[var(--text-primary)]">
+                              Proposed state
+                            </div>
+                            <div className="text-[11px] text-[var(--text-tertiary)]">
+                              {proposedEnabled ? 'Enable feature' : 'Disable feature'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={proposedEnabled}
+                            aria-label="Toggle proposed flag state"
+                            onClick={() => setProposedEnabled((v) => !v)}
+                            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 ${
+                              proposedEnabled ? 'bg-[#30d158]' : 'bg-[var(--border-strong)]'
+                            }`}
+                          >
+                            <span
+                              className={`h-6 w-6 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                                proposedEnabled ? 'translate-x-5' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                        </div>
 
-            {/* AI Review & Approval Action Card */}
-            <AiReviewCard
-              aiReview={aiReview}
-              isLoading={isOverviewLoading || isAiLoading}
-              applyDisabledReason={applyDisabledReason}
-              onOpenApplyModal={handleOpenApplyModal}
-              isApplying={isApplying}
-            />
-          </div>
-        )}
-      </main>
+                        {/* Segment Override Picker */}
+                        <div>
+                          <label
+                            htmlFor="segment-override-select"
+                            className="block text-[12px] font-medium text-[var(--text-secondary)]"
+                          >
+                            Target segment
+                          </label>
+                          <select
+                            id="segment-override-select"
+                            value={activeSegmentOverride}
+                            onChange={(e) => setActiveSegmentOverride(e.target.value)}
+                            className="mac-input mt-1.5 min-h-[44px] w-full px-3 text-[13px]"
+                          >
+                            <option value="">All users (Environment default)</option>
+                            {overview?.segments?.map((seg) => (
+                              <option key={seg.id} value={seg.id}>
+                                {seg.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
 
-      {/* Human-in-the-loop Apply Modal */}
+                        {/* Staged Rollout Slider */}
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <label
+                              htmlFor="rollout-slider"
+                              className="text-[12px] font-medium text-[var(--text-secondary)]"
+                            >
+                              Rollout exposure
+                            </label>
+                            <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--accent)]">
+                              {proposedEnabled ? `${rolloutPercentage}%` : '0%'}
+                            </span>
+                          </div>
+                          <input
+                            id="rollout-slider"
+                            type="range"
+                            min="1"
+                            max="100"
+                            value={proposedEnabled ? rolloutPercentage : 0}
+                            disabled={!proposedEnabled}
+                            onChange={(e) => setRolloutPercentage(Number(e.target.value))}
+                            className="mac-slider mt-2.5 w-full disabled:opacity-40"
+                          />
+                          <div className="mt-1.5 flex justify-between text-[11px] tabular-nums text-[var(--text-tertiary)]">
+                            <span>1%</span>
+                            <span>50%</span>
+                            <span>100%</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Segment Breakdown */}
+                  <SegmentImpactBar
+                    segmentImpact={simResults?.segmentImpact}
+                    isLoading={isOverviewLoading || isSimulating}
+                  />
+
+                  {/* Risk Review & Safe Mode Approval Trigger */}
+                  <AiReviewCard
+                    aiReview={aiReview}
+                    isLoading={isOverviewLoading || isAiLoading}
+                    applyDisabledReason={applyDisabledReason}
+                    onOpenApplyModal={handleOpenApplyModal}
+                    isApplying={isApplying}
+                  />
+                </aside>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Apple-style Approval Sheet */}
       <ApplyModal
         isOpen={isApplyModalOpen}
         onClose={() => setIsApplyModalOpen(false)}
@@ -902,7 +903,6 @@ export default function App() {
         revertResult={revertResult}
       />
 
-      {/* Toast Notifications */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   )

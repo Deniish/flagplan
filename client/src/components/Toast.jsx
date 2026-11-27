@@ -13,26 +13,19 @@ export default function ToastContainer({ toasts = [], onDismiss }) {
         const isWarning = toast.type === 'warning'
         const isError = toast.type === 'error'
 
-        const borderColor = isSuccess
-          ? 'border-teal-200'
-          : isError
-            ? 'border-red-200'
-            : isWarning
-              ? 'border-amber-200'
-              : 'border-slate-200'
-
         const iconColor = isSuccess
-          ? 'text-teal-600'
+          ? 'text-[var(--sem-on-text)]'
           : isError
-            ? 'text-red-600'
+            ? 'text-[var(--sem-off-text)]'
             : isWarning
-              ? 'text-amber-600'
-              : 'text-slate-700'
+              ? 'text-[var(--sem-hold-text)]'
+              : 'text-[var(--accent)]'
 
         return (
           <div
             key={toast.id}
-            className={`pointer-events-auto flex items-start gap-3 rounded-lg border ${borderColor} bg-white px-4 py-3 shadow-lg transition-all duration-200`}
+            className="mac-panel pointer-events-auto flex items-start gap-3 px-4 py-3 transition-all duration-200 ease-out"
+            style={{ boxShadow: 'var(--shadow-sheet)' }}
           >
             <div className={`mt-0.5 shrink-0 ${iconColor}`}>
               {isSuccess ? (
@@ -44,9 +37,9 @@ export default function ToastContainer({ toasts = [], onDismiss }) {
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-slate-900">{toast.title}</p>
+              <p className="text-[13px] font-semibold text-[var(--text-primary)]">{toast.title}</p>
               {toast.description && (
-                <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                <p className="mt-0.5 text-[12px] leading-snug text-[var(--text-secondary)]">
                   {toast.description}
                 </p>
               )}
@@ -54,7 +47,7 @@ export default function ToastContainer({ toasts = [], onDismiss }) {
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
-              className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               aria-label="Dismiss notification"
             >
               <IconX className="h-3.5 w-3.5" />

@@ -1,5 +1,7 @@
-import { useState, useEffect } from 'react'
-import { IconCheckCircle, IconX, IconShield, IconRefresh } from './Icons'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { IconCheckCircle, IconX, IconShield, IconRefresh, IconLock } from './Icons'
+
+const HOLD_DURATION_MS = 1000
 
 export default function ApplyModal({
   isOpen,
@@ -23,36 +25,116 @@ export default function ApplyModal({
   isReverting = false,
   applyResult,
   revertResult,
+  diffSummarySlot = null,
 }) {
-  const [confirmed, setConfirmed] = useState(false)
+  const [holdProgress, setHoldProgress] = useState(0)
+  const [isHolding, setIsHolding] = useState(false)
+  const holdRafRef = useRef(null)
+  const holdStartRef = useRef(0)
+  const triggeredRef = useRef(false)
+
+  const stopHold = useCallback(() => {
+    setIsHolding(false)
+    setHoldProgress(0)
+    if (holdRafRef.current) {
+      cancelAnimationFrame(holdRafRef.current)
+      holdRafRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
-    if (isOpen) setConfirmed(false)
-  }, [isOpen])
+    if (!isOpen) {
+      stopHold()
+      triggeredRef.current = false
+    }
+  }, [isOpen, stopHold])
+
+  useEffect(() => {
+    return () => {
+      if (holdRafRef.current) cancelAnimationFrame(holdRafRef.current)
+    }
+  }, [])
+
+  const canConfirm =
+    !isApplying &&
+    !isCreatingProposal &&
+    Boolean(proposal) &&
+    Boolean(adminPin.trim()) &&
+    !applyDisabledReason
+
+  const startHold = () => {
+    if (!canConfirm || isHolding) return
+    triggeredRef.current = false
+    setIsHolding(true)
+    holdStartRef.current = performance.now()
+
+    const tick = (now) => {
+      const elapsed = now - holdStartRef.current
+      const pct = Math.min(100, (elapsed / HOLD_DURATION_MS) * 100)
+      setHoldProgress(pct)
+      if (pct >= 100) {
+        stopHold()
+        if (!triggeredRef.current) {
+          triggeredRef.current = true
+          onConfirmApply()
+        }
+        return
+      }
+      holdRafRef.current = requestAnimationFrame(tick)
+    }
+
+    holdRafRef.current = requestAnimationFrame(tick)
+  }
+
+  const handleKeyDown = (e) => {
+    if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+      e.preventDefault()
+      startHold()
+    }
+  }
+
+  const handleKeyUp = (e) => {
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault()
+      stopHold()
+    }
+  }
 
   if (!isOpen) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[2px]">
-      <div className="relative w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-xl">
-        <div className="flex items-start justify-between border-b border-slate-100 pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-600">
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="approval-sheet-title"
+    >
+      <div
+        className="sheet-spring w-full max-w-lg rounded-t-2xl border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-6 sm:rounded-2xl"
+        style={{ boxShadow: 'var(--shadow-sheet)' }}
+      >
+        <div className="flex items-start justify-between border-b border-[var(--border-hairline)] pb-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-panel-subtle)] text-[var(--sem-hold)]">
               <IconShield className="h-4 w-4" />
             </div>
             <div>
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-700">
-                Server-Enforced Approval Gate
-              </span>
-              <h3 className="font-display text-base font-bold text-slate-900">
-                Human-in-the-Loop Proposal
+              <div className="text-[11px] font-medium text-[var(--text-tertiary)]">
+                Server-enforced approval
+              </div>
+              <h3
+                id="approval-sheet-title"
+                className="text-[17px] font-semibold tracking-tight text-[var(--text-primary)]"
+              >
+                Approve proposal
               </h3>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-            aria-label="Close modal"
+            className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            aria-label="Close approval sheet"
           >
             <IconX className="h-4 w-4" />
           </button>
@@ -60,63 +142,61 @@ export default function ApplyModal({
 
         {revertResult ? (
           <div className="py-6 text-center">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-700">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--bg-panel-subtle)] text-[var(--text-primary)]">
               <IconRefresh className="h-5 w-5" />
             </div>
-            <h4 className="mt-3 font-display text-base font-bold text-slate-900">
-              Change Reverted in Flagsmith
+            <h4 className="mt-3 text-[17px] font-semibold text-[var(--text-primary)]">
+              Reverted in Flagsmith
             </h4>
-            <p className="mt-1 text-xs text-slate-500">
-              <span className="font-mono font-semibold text-slate-800">{feature?.name}</span> has been
-              restored to its previous state in <span className="font-semibold text-slate-800">{env?.name}</span>.
+            <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
+              <span className="font-mono font-medium text-[var(--text-primary)]">{feature?.name}</span>{' '}
+              was restored in {env?.name}.
             </p>
-            <div className="mt-4 space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-3 text-left font-mono text-[11px] text-slate-600">
-              <div>Proposal ID: {proposal?.id}</div>
-              <div>Reverted At: {revertResult.revertedAt}</div>
-              <div>
-                Restored State: {proposal?.previousState?.enabled ? 'ENABLED' : 'DISABLED'}
-              </div>
+            <div className="mt-4 space-y-1 rounded-xl bg-[var(--bg-panel-subtle)] p-3 text-left font-mono text-[12px] text-[var(--text-secondary)]">
+              <div>Proposal: {proposal?.id}</div>
+              <div>Reverted: {revertResult.revertedAt}</div>
+              <div>Restored: {proposal?.previousState?.enabled ? 'Enabled' : 'Disabled'}</div>
             </div>
             <button
+              type="button"
               onClick={onClose}
-              className="mt-5 w-full rounded-lg bg-slate-900 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
+              className="mt-5 min-h-[44px] w-full rounded-xl bg-[var(--accent)] text-[14px] font-semibold text-white hover:bg-[var(--accent-hover)]"
             >
               Done
             </button>
           </div>
         ) : applyResult ? (
           <div className="py-6 text-center">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-teal-200 bg-teal-50 text-teal-600">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#30d158]/15 text-[var(--sem-on-text)]">
               <IconCheckCircle className="h-6 w-6" />
             </div>
-            <h4 className="mt-3 font-display text-base font-bold text-slate-900">
+            <h4 className="mt-3 text-[17px] font-semibold text-[var(--text-primary)]">
               Published to Flagsmith
             </h4>
-            <p className="mt-1 text-xs text-slate-500">
-              <span className="font-mono font-semibold text-slate-800">{feature?.name}</span> is now live in{' '}
-              <span className="font-semibold text-slate-800">{env?.name}</span>.
+            <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
+              <span className="font-mono font-medium text-[var(--text-primary)]">{feature?.name}</span>{' '}
+              is now live in {env?.name}.
             </p>
-            <div className="mt-4 space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-3 text-left font-mono text-[11px] text-slate-600">
-              <div>Proposal ID: {proposal?.id}</div>
-              {applyResult.result?.version && (
-                <div>Version UUID: {applyResult.result.version}</div>
-              )}
-              <div>Published At: {applyResult.appliedAt}</div>
-              <div>State: {proposedState?.enabled ? 'ENABLED' : 'DISABLED'}</div>
+            <div className="mt-4 space-y-1 rounded-xl bg-[var(--bg-panel-subtle)] p-3 text-left font-mono text-[12px] text-[var(--text-secondary)]">
+              <div>Proposal: {proposal?.id}</div>
+              {applyResult.result?.version && <div>Version: {applyResult.result.version}</div>}
+              <div>Published: {applyResult.appliedAt}</div>
+              <div>State: {proposedState?.enabled ? 'Enabled' : 'Disabled'}</div>
             </div>
-            <div className="mt-5 flex gap-2">
+            <div className="mt-5 flex gap-2.5">
               <button
                 type="button"
                 onClick={onRevertApplied}
                 disabled={isReverting}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-red-50 py-2.5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50"
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--sem-off)]/30 bg-[var(--sem-off)]/10 text-[13px] font-semibold text-[var(--sem-off-text)] transition-colors hover:bg-[var(--sem-off)]/15 disabled:opacity-50"
               >
-                <IconRefresh className={`h-3.5 w-3.5 ${isReverting ? 'animate-spin' : ''}`} />
-                {isReverting ? 'Reverting...' : 'Undo / Revert'}
+                <IconRefresh className={`h-4 w-4 ${isReverting ? 'animate-spin' : ''}`} />
+                {isReverting ? 'Reverting…' : 'Revert change'}
               </button>
               <button
+                type="button"
                 onClick={onClose}
-                className="flex-1 rounded-lg bg-slate-900 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
+                className="min-h-[44px] flex-1 rounded-xl bg-[var(--accent)] text-[14px] font-semibold text-white hover:bg-[var(--accent-hover)]"
               >
                 Done
               </button>
@@ -124,62 +204,64 @@ export default function ApplyModal({
           </div>
         ) : (
           <div className="mt-4 space-y-4">
-            <p className="text-xs leading-relaxed text-slate-600">
-              Approving locks and applies the server-stored proposal directly to Flagsmith.
-            </p>
+            {diffSummarySlot}
 
             {isCreatingProposal ? (
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-center text-xs text-slate-500">
-                Creating server proposal and verifying live Flagsmith baseline...
+              <div className="rounded-xl bg-[var(--bg-panel-subtle)] p-4 text-center text-[13px] text-[var(--text-secondary)]">
+                Creating proposal and verifying live Flagsmith state…
               </div>
             ) : proposalError ? (
-              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+              <div className="rounded-xl border border-[var(--sem-off)]/30 bg-[var(--sem-off)]/10 p-3 text-[13px] text-[var(--sem-off-text)]">
                 {proposalError}
               </div>
             ) : (
-              <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs tabular-nums">
+              <div className="space-y-2 rounded-xl bg-[var(--bg-panel-subtle)] p-3.5 text-[13px] tabular-nums">
                 {proposal && (
-                  <div className="flex justify-between border-b border-slate-200/80 pb-1.5">
-                    <span className="text-slate-500">Proposal ID</span>
-                    <span className="font-mono text-[11px] font-semibold text-slate-700">
-                      {proposal.id.slice(0, 13)}...
+                  <div className="flex justify-between border-b border-[var(--border-hairline)] pb-1.5">
+                    <span className="text-[var(--text-secondary)]">Proposal</span>
+                    <span className="font-mono text-[12px] text-[var(--text-primary)]">
+                      {proposal.id.slice(0, 14)}…
                     </span>
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Target Feature</span>
-                  <span className="font-mono font-semibold text-slate-900">{feature?.name}</span>
+                  <span className="text-[var(--text-secondary)]">Flag</span>
+                  <span className="font-mono font-medium text-[var(--text-primary)]">
+                    {feature?.name}
+                  </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Environment</span>
-                  <span className="font-semibold text-slate-900">{env?.name}</span>
+                  <span className="text-[var(--text-secondary)]">Environment</span>
+                  <span className="font-medium text-[var(--text-primary)]">{env?.name}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Change Type</span>
-                  <span className="font-mono font-semibold text-slate-900">
+                  <span className="text-[var(--text-secondary)]">Change type</span>
+                  <span className="font-mono text-[12px] text-[var(--text-primary)]">
                     {proposedChange?.type || 'ENV_DEFAULT'}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Proposed State</span>
+                  <span className="text-[var(--text-secondary)]">Proposed state</span>
                   <span
                     className={`font-semibold ${
-                      proposedState?.enabled ? 'text-teal-600' : 'text-red-600'
+                      proposedState?.enabled
+                        ? 'text-[var(--sem-on-text)]'
+                        : 'text-[var(--sem-off-text)]'
                     }`}
                   >
-                    {proposedState?.enabled ? `ENABLED (${rolloutPercentage}%)` : 'DISABLED (0%)'}
+                    {proposedState?.enabled ? `Enabled (${rolloutPercentage}%)` : 'Disabled'}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Simulated Blast Radius</span>
-                  <span className="font-semibold text-slate-900">
+                  <span className="text-[var(--text-secondary)]">Blast radius</span>
+                  <span className="font-medium text-[var(--text-primary)]">
                     {(proposal?.simulationSummary?.overallPercentage ?? summary?.overallPercentage ?? 0)}% (
                     {proposal?.simulationSummary?.totalAffected ?? summary?.totalAffected ?? 0} users)
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Safety Risk Score</span>
-                  <span className="font-semibold text-amber-700">
+                  <span className="text-[var(--text-secondary)]">Risk verdict</span>
+                  <span className="font-medium text-[var(--sem-hold-text)]">
                     {aiReview?.riskLevel || 'LOW'} ({aiReview?.riskScore ?? 15}/100)
                   </span>
                 </div>
@@ -187,67 +269,67 @@ export default function ApplyModal({
             )}
 
             {applyDisabledReason && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              <div className="rounded-xl bg-[var(--sem-hold)]/12 px-3.5 py-2.5 text-[12px] text-[var(--sem-hold-text)]">
                 {applyDisabledReason}
               </div>
             )}
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Admin PIN (<code className="font-mono text-[11px] font-normal text-slate-500">ADMIN_PIN</code>)
+              <label
+                htmlFor="admin-pin-input"
+                className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--text-primary)]"
+              >
+                <IconLock className="h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+                Admin PIN
               </label>
               <input
+                id="admin-pin-input"
                 type="password"
                 value={adminPin}
                 onChange={(e) => onChangeAdminPin(e.target.value)}
-                placeholder="Enter server ADMIN_PIN to authorize apply"
-                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-hidden"
+                placeholder="Enter ADMIN_PIN to unlock confirmation"
+                className="mac-input mt-1.5 min-h-[44px] w-full px-3.5 text-[14px]"
               />
             </div>
 
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 p-3 text-xs text-slate-700 transition-colors hover:bg-slate-50">
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
-                disabled={Boolean(applyDisabledReason) || !proposal}
-                className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
-              />
-              <span>
-                I have reviewed the simulated blast radius and approve publishing this change to{' '}
-                <span className="font-semibold">{env?.name}</span>.
-              </span>
-            </label>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex items-center justify-end gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="min-h-[44px] rounded-xl border border-[var(--border-strong)] bg-transparent px-4 text-[14px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 Cancel
               </button>
+
+              {/* Press and hold for 1 second button */}
               <button
                 type="button"
-                disabled={
-                  !confirmed ||
-                  isApplying ||
-                  isCreatingProposal ||
-                  !proposal ||
-                  !adminPin.trim() ||
-                  Boolean(applyDisabledReason)
-                }
-                onClick={onConfirmApply}
-                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-slate-800 disabled:opacity-50"
+                disabled={!canConfirm}
+                onPointerDown={startHold}
+                onPointerUp={stopHold}
+                onPointerLeave={stopHold}
+                onPointerCancel={stopHold}
+                onKeyDown={handleKeyDown}
+                onKeyUp={handleKeyUp}
+                aria-label="Press and hold for 1 second to approve and apply"
+                className="relative min-h-[44px] flex-1 select-none overflow-hidden rounded-xl bg-[var(--accent)] px-5 text-[14px] font-semibold text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {isApplying ? (
-                  <>
-                    <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                    Publishing...
-                  </>
-                ) : (
-                  'Approve & Apply'
-                )}
+                <span
+                  className="pointer-events-none absolute inset-y-0 left-0 bg-black/25 transition-none"
+                  style={{ width: `${holdProgress}%` }}
+                />
+                <span className="relative z-10 flex items-center justify-center gap-2">
+                  {isApplying ? (
+                    <>
+                      <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                      Applying…
+                    </>
+                  ) : isHolding ? (
+                    `Keep holding… ${Math.round(holdProgress)}%`
+                  ) : (
+                    'Hold 1s to approve & apply'
+                  )}
+                </span>
               </button>
             </div>
           </div>
