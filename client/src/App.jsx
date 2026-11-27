@@ -4,6 +4,8 @@ import AiReviewCard from './components/AiReviewCard'
 import SegmentImpactBar from './components/SegmentImpactBar'
 import FlagTraceView from './components/FlagTraceView'
 import ActivityView from './components/ActivityView'
+import DriftView from './components/DriftView'
+import CommandPalette from './components/CommandPalette'
 import ApplyModal from './components/ApplyModal'
 import ToastContainer from './components/Toast'
 import { Skeleton } from './components/Skeleton'
@@ -11,6 +13,8 @@ import {
   IconSliders,
   IconSearch,
   IconActivity,
+  IconDrift,
+  IconCommand,
   IconTerminal,
   IconArrowRight,
   IconRefresh,
@@ -19,7 +23,7 @@ import {
 } from './components/Icons'
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('plan') // 'plan' | 'trace' | 'activity'
+  const [activeTab, setActiveTab] = useState('plan') // 'plan' | 'trace' | 'drift' | 'activity'
   const [overview, setOverview] = useState(null)
   const [isOverviewLoading, setIsOverviewLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -59,9 +63,24 @@ export default function App() {
   const [applyResult, setApplyResult] = useState(null)
   const [revertResult, setRevertResult] = useState(null)
 
+  // Step 7: Command palette & Rollout ladder checklist
+  const [isCmdOpen, setIsCmdOpen] = useState(false)
+  const [approvedPhases, setApprovedPhases] = useState({})
+
   // Toast notifications
   const [toasts, setToasts] = useState([])
   const aiAbortRef = useRef(null)
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setIsCmdOpen((prev) => !prev)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const addToast = useCallback(({ title, description = '', type = 'info' }) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
@@ -453,8 +472,116 @@ export default function App() {
     })
   }
 
+  const driftedCount = useMemo(() => {
+    const envs = overview?.environments || []
+    if (envs.length < 2) return 0
+    const src = overview.envFeatureStates?.[envs[1].api_key] || []
+    const tgt = overview.envFeatureStates?.[envs[0].api_key] || []
+    let count = 0
+    for (const f of overview?.features || []) {
+      const a = src.find((x) => x.feature === f.id)
+      const b = tgt.find((x) => x.feature === f.id)
+      if (Boolean(a?.enabled) !== Boolean(b?.enabled)) count++
+    }
+    return count
+  }, [overview])
+
+  const handlePlanSync = ({ envApiKey, featureId, targetEnabled }) => {
+    setSelectedEnvKey(envApiKey)
+    setSelectedFeatureId(featureId)
+    setProposedEnabled(targetEnabled)
+    setActiveSegmentOverride('')
+    setRolloutPercentage(100)
+    setActiveTab('plan')
+    addToast({
+      title: 'Sync plan staged',
+      description: 'Preview blast radius before opening the approval sheet.',
+      type: 'info',
+    })
+  }
+
+  const handleCopyMarkdown = async () => {
+    const lines = [
+      `## FlagPlan Rollout Summary: \`${currentFeature?.name || 'flag'}\``,
+      '',
+      `- **Environment:** ${currentEnv?.name || 'Production'}`,
+      `- **Change Type:** \`${proposedChange?.type || 'ENV_DEFAULT'}\``,
+      `- **Before:** ${currentFeatureState?.enabled ? 'ENABLED' : 'DISABLED'}`,
+      `- **Proposed:** ${proposedEnabled ? `ENABLED (${rolloutPercentage}%)` : 'DISABLED'}`,
+      `- **Simulated Blast Radius:** ${simResults?.summary?.overallPercentage ?? 0}% (${simResults?.summary?.totalAffected ?? 0} of ${simResults?.summary?.totalUsers ?? 1200} identities)`,
+      `  - Turns ON: +${simResults?.summary?.turnedOnCount ?? 0}`,
+      `  - Turns OFF: -${simResults?.summary?.turnedOffCount ?? 0}`,
+      `- **Safety Verdict (${aiReview?.aiSource === 'gemini' ? 'Gemini' : 'Rule-based fallback'}):** ${aiReview?.riskLevel || 'LOW'} (${aiReview?.riskScore ?? 15}/100) — ${aiReview?.verdictTitle || ''}`,
+      '',
+      '> Note: Percentage rules are simulated with FlagPlan MD5 hashing and may differ from Flagsmith buckets.',
+    ]
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'))
+      addToast({
+        title: 'Copied Markdown summary',
+        description: 'Ready to paste into your pull request description.',
+        type: 'success',
+      })
+    } catch {
+      addToast({
+        title: 'Clipboard unavailable',
+        description: 'Could not access browser clipboard.',
+        type: 'error',
+      })
+    }
+  }
+
+  const handleTogglePhaseApproval = (phaseNum) => {
+    setApprovedPhases((prev) => ({ ...prev, [phaseNum]: !prev[phaseNum] }))
+  }
+
+  const handlePreviewPhase = (pct) => {
+    setProposedEnabled(true)
+    setRolloutPercentage(pct)
+    addToast({
+      title: `Previewing ${pct}% rollout`,
+      description: pct === 100 ? 'Full rollout unlocked for Apply.' : 'Partial rollout is preview-only.',
+      type: 'info',
+    })
+  }
+
+  const diffSummarySlot = (
+    <div className="grid grid-cols-2 gap-2.5">
+      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] p-3">
+        <div className="text-[11px] font-medium text-[var(--text-tertiary)]">Before (live)</div>
+        <div className="mt-1 text-[14px] font-semibold text-[var(--text-primary)]">
+          {currentFeatureState?.enabled ? 'Enabled' : 'Disabled'}
+        </div>
+        <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+          {currentEnv?.name} default
+        </div>
+      </div>
+      <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-selected)] p-3">
+        <div className="text-[11px] font-medium text-[var(--accent)]">After (proposed)</div>
+        <div
+          className={`mt-1 text-[14px] font-semibold ${
+            proposedEnabled ? 'text-[var(--sem-on-text)]' : 'text-[var(--sem-off-text)]'
+          }`}
+        >
+          {proposedEnabled ? `Enabled (${rolloutPercentage}%)` : 'Disabled'}
+        </div>
+        <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+          {simResults?.summary
+            ? `Turns on ${simResults.summary.turnedOnCount}, off ${simResults.summary.turnedOffCount}`
+            : 'Simulated diff'}
+        </div>
+      </div>
+    </div>
+  )
+
   const pageTitle =
-    activeTab === 'plan' ? 'Plan' : activeTab === 'trace' ? 'Trace' : 'Activity'
+    activeTab === 'plan'
+      ? 'Plan'
+      : activeTab === 'trace'
+        ? 'Trace'
+        : activeTab === 'drift'
+          ? 'Drift'
+          : 'Activity'
 
   if (error) {
     return (
@@ -499,6 +626,7 @@ export default function App() {
             {[
               { id: 'plan', label: 'Plan', icon: IconSliders },
               { id: 'trace', label: 'Trace', icon: IconSearch },
+              { id: 'drift', label: 'Drift', icon: IconDrift, badge: driftedCount },
               { id: 'activity', label: 'Activity', icon: IconActivity },
             ].map((item) => {
               const Icon = item.icon
@@ -508,14 +636,21 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-[14px] font-medium transition-colors duration-200 ${
+                  className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 text-[14px] font-medium transition-colors duration-200 ${
                     isActive
                       ? 'bg-[var(--bg-selected)] font-semibold text-[var(--accent)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </span>
+                  {item.badge > 0 && (
+                    <span className="rounded-full bg-[var(--bg-panel-subtle)] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--text-secondary)]">
+                      {item.badge}
+                    </span>
+                  )}
                 </button>
               )
             })}
@@ -523,6 +658,17 @@ export default function App() {
         </div>
 
         <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3 text-[12px]">
+          <button
+            type="button"
+            onClick={() => setIsCmdOpen(true)}
+            className="flex min-h-[38px] w-full items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 text-[12px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+          >
+            <span className="flex items-center gap-1.5">
+              <IconCommand className="h-3.5 w-3.5" />
+              Search
+            </span>
+            <kbd className="font-mono text-[10px] text-[var(--text-tertiary)]">⌘K</kbd>
+          </button>
           <div className="flex items-center justify-between px-2 text-[var(--text-secondary)]">
             <span>Status</span>
             <span className="inline-flex items-center gap-1.5 font-medium text-[var(--sem-on-text)]">
@@ -554,6 +700,7 @@ export default function App() {
                 {[
                   { id: 'plan', label: 'Plan' },
                   { id: 'trace', label: 'Trace' },
+                  { id: 'drift', label: 'Drift' },
                   { id: 'activity', label: 'Activity' },
                 ].map((tab) => (
                   <button
@@ -620,6 +767,17 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={() => setIsCmdOpen(true)}
+                    title="Command palette (Cmd+K)"
+                    aria-label="Open command palette"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <IconSearch className="h-3.5 w-3.5" />
+                    <kbd className="font-mono text-[11px]">⌘K</kbd>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => fetchOverview(true)}
                     disabled={isRefreshing}
                     title="Sync latest state from Flagsmith"
@@ -643,6 +801,8 @@ export default function App() {
               selectedEnvName={currentEnv?.name}
               onBackToSimulator={() => setActiveTab('plan')}
             />
+          ) : activeTab === 'drift' ? (
+            <DriftView overview={overview} onPlanSync={handlePlanSync} />
           ) : activeTab === 'activity' ? (
             <ActivityView
               adminPin={adminPin}
@@ -869,6 +1029,11 @@ export default function App() {
                     isLoading={isOverviewLoading || isAiLoading}
                     applyDisabledReason={applyDisabledReason}
                     onOpenApplyModal={handleOpenApplyModal}
+                    onCopyMarkdown={handleCopyMarkdown}
+                    onPreviewPhase={handlePreviewPhase}
+                    rolloutPercentage={rolloutPercentage}
+                    approvedPhases={approvedPhases}
+                    onTogglePhaseApproval={handleTogglePhaseApproval}
                     isApplying={isApplying}
                   />
                 </aside>
@@ -901,6 +1066,19 @@ export default function App() {
         isReverting={isReverting}
         applyResult={applyResult}
         revertResult={revertResult}
+        diffSummarySlot={diffSummarySlot}
+      />
+
+      <CommandPalette
+        isOpen={isCmdOpen}
+        onClose={() => setIsCmdOpen(false)}
+        features={overview?.features || []}
+        onSelectScreen={(tab) => setActiveTab(tab)}
+        onSelectFeature={(id) => {
+          handleFeatureChange(id)
+          setActiveTab('plan')
+        }}
+        onSelectUser={handleSelectUserFromCanvas}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

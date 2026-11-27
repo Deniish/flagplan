@@ -1,11 +1,23 @@
 import { Skeleton } from './Skeleton'
-import { IconAlert, IconShield, IconCheck } from './Icons'
+import { IconAlert, IconShield, IconCheck, IconCopy, IconLadder } from './Icons'
+
+function parsePhasePercent(targetText, idx, total) {
+  const match = String(targetText || '').match(/(\d+)\s*%/)
+  if (match) return Math.min(100, Math.max(1, parseInt(match[1], 10)))
+  if (idx === total - 1) return 100
+  return idx === 0 ? 5 : 25
+}
 
 export default function AiReviewCard({
   aiReview,
   isLoading = false,
   applyDisabledReason = '',
   onOpenApplyModal,
+  onCopyMarkdown,
+  onPreviewPhase,
+  rolloutPercentage = 100,
+  approvedPhases = {},
+  onTogglePhaseApproval,
   isApplying,
 }) {
   const {
@@ -107,30 +119,65 @@ export default function AiReviewCard({
             </div>
           )}
 
+          {/* Step 7(f): Interactive Rollout Ladder */}
           {recommendedPhases.length > 0 && (
             <div className="border-t border-[var(--border-hairline)] pt-3">
-              <div className="text-[11px] font-medium text-[var(--text-tertiary)]">
-                Suggested rollout phases
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-tertiary)]">
+                  <IconLadder className="h-3.5 w-3.5" />
+                  <span>Rollout ladder</span>
+                </div>
+                <span className="text-[10px] text-[var(--text-tertiary)]">
+                  Approve each phase
+                </span>
               </div>
               <div className="mt-2 space-y-1.5">
-                {recommendedPhases.map((phase, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] px-2.5 py-2 text-[12px]"
-                  >
-                    <span className="font-medium text-[var(--text-primary)]">
-                      {phase.phase}. {phase.target}
-                    </span>
-                    <span className="text-[11px] text-[var(--text-tertiary)]">{phase.duration}</span>
-                  </div>
-                ))}
+                {recommendedPhases.map((phase, idx) => {
+                  const pct = parsePhasePercent(phase.target, idx, recommendedPhases.length)
+                  const isChecked = Boolean(approvedPhases[phase.phase])
+                  const isPreviewing = rolloutPercentage === pct
+                  return (
+                    <div
+                      key={phase.phase || idx}
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-[12px] transition-colors ${
+                        isPreviewing
+                          ? 'border-[var(--accent)] bg-[var(--bg-selected)]'
+                          : 'border-[var(--border-hairline)]'
+                      }`}
+                    >
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => onTogglePhaseApproval?.(phase.phase)}
+                          className="rounded border-[var(--border-strong)]"
+                        />
+                        <div className="min-w-0 truncate">
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {phase.phase}. {phase.target}
+                          </span>
+                          <span className="ml-1.5 text-[11px] text-[var(--text-tertiary)]">
+                            ({phase.duration})
+                          </span>
+                        </div>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => onPreviewPhase?.(pct)}
+                        className="shrink-0 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1 font-mono text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                      >
+                        {pct}%
+                      </button>
+                    </div>
+                  )
+                })}
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Safe Mode Guardrail & Primary Action */}
+      {/* Safe Mode Guardrail & Primary Actions */}
       <div className="mt-4 space-y-2.5 border-t border-[var(--border-hairline)] pt-3.5">
         <div className="flex items-start gap-2 text-[12px] text-[var(--text-secondary)]">
           <IconShield className="mt-0.5 h-4 w-4 shrink-0 text-[var(--sem-hold)]" />
@@ -143,16 +190,29 @@ export default function AiReviewCard({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenApplyModal}
-          disabled={isApplying || isLoading || Boolean(applyDisabledReason)}
-          title={applyDisabledReason || 'Open approval sheet'}
-          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-[14px] font-semibold text-white transition-colors duration-200 hover:bg-[var(--accent-hover)] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <IconCheck className="h-4 w-4" />
-          Review &amp; approve…
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={onCopyMarkdown}
+            disabled={isLoading}
+            title="Copy Markdown summary for a PR description"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 text-[13px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45"
+          >
+            <IconCopy className="h-4 w-4" />
+            <span>Copy PR</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenApplyModal}
+            disabled={isApplying || isLoading || Boolean(applyDisabledReason)}
+            title={applyDisabledReason || 'Open approval sheet'}
+            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-[14px] font-semibold text-white transition-colors duration-200 hover:bg-[var(--accent-hover)] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <IconCheck className="h-4 w-4" />
+            Review &amp; approve…
+          </button>
+        </div>
       </div>
     </div>
   )
