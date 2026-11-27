@@ -205,31 +205,57 @@ app.post('/api/trace/explain', async (req, res) => {
   }
 })
 
+function validateApplyableChange(change) {
+  if (!change || typeof change !== 'object') {
+    return 'A structured Change object is required.'
+  }
+  if (change.type !== 'ENV_DEFAULT' || change.segmentId != null) {
+    return 'Segment overrides are preview-only for now.'
+  }
+  if (change.rolloutPercentage !== 100) {
+    return 'Partial rollouts are preview-only for now.'
+  }
+  if (typeof change.enabled !== 'boolean') {
+    return 'change.enabled must be a boolean.'
+  }
+  if (!change.envApiKey || !change.featureId) {
+    return 'change.envApiKey and change.featureId are required.'
+  }
+  return null
+}
+
 // Apply change live to Flagsmith (Human-in-the-loop sign-off)
 app.post('/api/flagsmith/apply', async (req, res) => {
   try {
-    const { envApiKey, featureId, featureStateId, enabled, value } = req.body
-
-    if (!envApiKey) {
-      return res.status(400).json({ error: 'envApiKey is required' })
+    const { change } = req.body
+    const rejection = validateApplyableChange(change)
+    if (rejection) {
+      return res.status(400).json({ error: rejection })
     }
 
     const fullData = await getFullProjectData()
-    const env = fullData.environments.find((e) => e.api_key === envApiKey) || { api_key: envApiKey }
+    const env =
+      fullData.environments.find((e) => e.api_key === change.envApiKey) || {
+        api_key: change.envApiKey,
+      }
+    const states = fullData.envFeatureStates[env.api_key] || []
+    const currentState = states.find((s) => s.feature === Number(change.featureId))
 
-    console.log(`Applying change to Flagsmith: env=${env.name || envApiKey}, featureId=${featureId}, enabled=${enabled}`)
+    console.log(
+      `Applying change to Flagsmith: env=${env.name || change.envApiKey}, featureId=${change.featureId}, enabled=${change.enabled}`,
+    )
     const result = await updateFeatureState({
       env,
-      featureId,
-      featureStateId,
-      enabled,
-      value,
+      featureId: Number(change.featureId),
+      featureStateId: currentState?.id,
+      enabled: change.enabled,
     })
 
     res.json({
       ok: true,
       message: 'Feature state updated successfully in Flagsmith',
       appliedAt: new Date().toISOString(),
+      change,
       result,
     })
   } catch (err) {

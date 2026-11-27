@@ -131,6 +131,31 @@ export default function App() {
     return currentEnvStates.filter((s) => s.enabled && !s.feature_segment).length
   }, [currentEnvStates])
 
+  // Canonical Change object ensuring Apply matches Preview 1:1
+  const proposedChange = useMemo(() => {
+    if (!currentEnv || !currentFeature) return null
+    const segmentId = activeSegmentOverride ? Number(activeSegmentOverride) : null
+    return {
+      type: segmentId ? 'SEGMENT_OVERRIDE' : 'ENV_DEFAULT',
+      featureId: currentFeature.id,
+      envApiKey: currentEnv.api_key,
+      enabled: proposedEnabled,
+      segmentId,
+      rolloutPercentage: proposedEnabled ? rolloutPercentage : 100,
+    }
+  }, [currentEnv, currentFeature, activeSegmentOverride, proposedEnabled, rolloutPercentage])
+
+  const applyDisabledReason = useMemo(() => {
+    if (!proposedChange) return 'Select a feature and environment first.'
+    if (proposedChange.type !== 'ENV_DEFAULT' || proposedChange.segmentId != null) {
+      return 'Segment overrides are preview-only for now.'
+    }
+    if (proposedChange.rolloutPercentage !== 100) {
+      return 'Partial rollouts are preview-only for now.'
+    }
+    return ''
+  }, [proposedChange])
+
   // Switch Environment with clear toast notification
   const handleEnvironmentChange = (newEnvKey) => {
     setSelectedEnvKey(newEnvKey)
@@ -282,17 +307,14 @@ export default function App() {
 
   // Handle live apply to Flagsmith
   const handleConfirmApply = async () => {
-    if (!currentEnv || !currentFeature) return
+    if (!proposedChange || applyDisabledReason) return
     setIsApplying(true)
     try {
       const res = await fetch('/api/flagsmith/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          envApiKey: currentEnv.api_key,
-          featureId: currentFeature.id,
-          featureStateId: currentFeatureState?.id,
-          enabled: proposedEnabled,
+          change: proposedChange,
         }),
       })
 
@@ -782,6 +804,7 @@ export default function App() {
             <AiReviewCard
               aiReview={aiReview}
               isLoading={isOverviewLoading || isAiLoading}
+              applyDisabledReason={applyDisabledReason}
               onOpenApplyModal={() => {
                 setApplyResult(null)
                 setIsApplyModalOpen(true)
@@ -798,6 +821,8 @@ export default function App() {
         onClose={() => setIsApplyModalOpen(false)}
         feature={currentFeature}
         env={currentEnv}
+        proposedChange={proposedChange}
+        applyDisabledReason={applyDisabledReason}
         proposedState={{ enabled: proposedEnabled }}
         rolloutPercentage={rolloutPercentage}
         summary={simResults?.summary}

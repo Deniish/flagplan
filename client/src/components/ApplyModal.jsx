@@ -6,6 +6,8 @@ export default function ApplyModal({
   onClose,
   feature,
   env,
+  proposedChange,
+  applyDisabledReason = '',
   proposedState,
   rolloutPercentage = 100,
   summary,
@@ -92,6 +94,12 @@ export default function ApplyModal({
                 <span className="font-semibold text-slate-900">{env?.name}</span>
               </div>
               <div className="flex justify-between">
+                <span className="text-slate-500">Change Type</span>
+                <span className="font-mono font-semibold text-slate-900">
+                  {proposedChange?.type || 'ENV_DEFAULT'}
+                </span>
+              </div>
+              <div className="flex justify-between">
                 <span className="text-slate-500">Proposed State</span>
                 <span
                   className={`font-semibold ${
@@ -115,11 +123,18 @@ export default function ApplyModal({
               </div>
             </div>
 
+            {applyDisabledReason && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                {applyDisabledReason}
+              </div>
+            )}
+
             <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 p-3 text-xs text-slate-700 transition-colors hover:bg-slate-50">
               <input
                 type="checkbox"
                 checked={confirmed}
                 onChange={(e) => setConfirmed(e.target.checked)}
+                disabled={Boolean(applyDisabledReason)}
                 className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
               />
               <span>
@@ -138,7 +153,7 @@ export default function ApplyModal({
               </button>
               <button
                 type="button"
-                disabled={!confirmed || isApplying}
+                disabled={!confirmed || isApplying || Boolean(applyDisabledReason)}
                 onClick={onConfirmApply}
                 className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-slate-800 disabled:opacity-50"
               >
