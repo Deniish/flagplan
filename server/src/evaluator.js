@@ -1,8 +1,8 @@
 import crypto from 'node:crypto'
 
 /**
- * Flagsmith-compatible deterministic percentage hashing.
- * Uses MD5 of the identifier (and optional segment/feature seed) mapped to 1..100.
+ * Deterministic percentage hashing for FlagPlan simulator.
+ * Maps identifier + seed into 1..100 (MD5-based; note Flagsmith's own bucketing may differ).
  */
 export function getHashedPercentage(identifier, seed = '') {
   const hash = crypto.createHash('md5').update(`${identifier}:${seed}`).digest('hex')
@@ -14,16 +14,30 @@ export function getHashedPercentage(identifier, seed = '') {
  * Evaluates a single condition against a user's traits.
  */
 export function evaluateCondition(condition, identity, segmentId = '') {
-  const { property, operator, value } = condition
+  const property = condition.property ?? condition.property_
+  const { operator, value } = condition
 
   if (operator === 'PERCENTAGE_SPLIT') {
     const threshold = parseFloat(value)
-    if (isNaN(threshold)) return false
+    if (isNaN(threshold) || !identity?.id) return false
     const userPercent = getHashedPercentage(identity.id, `seg_${segmentId}`)
     return userPercent <= threshold
   }
 
-  const trait = identity.traits ? identity.traits[property] : undefined
+  if (!property) return false
+
+  const trait = identity?.traits ? identity.traits[property] : undefined
+
+  if (operator === 'IS_SET') {
+    return trait !== undefined && trait !== null && trait !== ''
+  }
+  if (operator === 'IS_NOT_SET') {
+    return trait === undefined || trait === null || trait === ''
+  }
+
+  if (trait === undefined || trait === null) {
+    return false
+  }
 
   switch (operator) {
     case 'EQUAL':
@@ -33,28 +47,49 @@ export function evaluateCondition(condition, identity, segmentId = '') {
     case '!=':
       return String(trait) !== String(value)
     case 'CONTAINS':
-      return String(trait || '').includes(String(value))
+      return String(trait).includes(String(value))
     case 'NOT_CONTAINS':
-      return !String(trait || '').includes(String(value))
+      return !String(trait).includes(String(value))
     case 'GREATER_THAN':
     case '>':
-      return Number(trait) > Number(value)
+      return !isNaN(Number(trait)) && !isNaN(Number(value)) && Number(trait) > Number(value)
     case 'GREATER_THAN_INCLUSIVE':
     case '>=':
-      return Number(trait) >= Number(value)
+      return !isNaN(Number(trait)) && !isNaN(Number(value)) && Number(trait) >= Number(value)
     case 'LESS_THAN':
     case '<':
-      return Number(trait) < Number(value)
+      return !isNaN(Number(trait)) && !isNaN(Number(value)) && Number(trait) < Number(value)
     case 'LESS_THAN_INCLUSIVE':
     case '<=':
-      return Number(trait) <= Number(value)
-    case 'IS_SET':
-      return trait !== undefined && trait !== null && trait !== ''
-    case 'IS_NOT_SET':
-      return trait === undefined || trait === null || trait === ''
+      return !isNaN(Number(trait)) && !isNaN(Number(value)) && Number(trait) <= Number(value)
+    case 'IN': {
+      const list = String(value)
+        .split(',')
+        .map((v) => v.trim())
+      return list.includes(String(trait))
+    }
+    case 'REGEX':
+      try {
+        return new RegExp(String(value)).test(String(trait))
+      } catch {
+        return false
+      }
     default:
       return false
   }
+}
+
+function reduceRuleType(type, results) {
+  if (type === 'ALL') {
+    return results.length === 0 || results.every(Boolean)
+  }
+  if (type === 'ANY') {
+    return results.length > 0 && results.some(Boolean)
+  }
+  if (type === 'NONE') {
+    return results.length === 0 || results.every((r) => !r)
+  }
+  return false
 }
 
 /**
@@ -63,20 +98,23 @@ export function evaluateCondition(condition, identity, segmentId = '') {
 export function evaluateRuleGroup(ruleGroup, identity, segmentId = '') {
   const { type = 'ALL', conditions = [], rules = [] } = ruleGroup
 
-  const conditionResults = conditions.map((c) => evaluateCondition(c, identity, segmentId))
-  const nestedRuleResults = rules.map((r) => evaluateRuleGroup(r, identity, segmentId))
-  const allResults = [...conditionResults, ...nestedRuleResults]
+  const matchesConditions =
+    conditions.length === 0
+      ? true
+      : reduceRuleType(
+          type,
+          conditions.map((c) => evaluateCondition(c, identity, segmentId)),
+        )
 
-  if (allResults.length === 0) return true
+  const matchesSubRules =
+    rules.length === 0
+      ? true
+      : reduceRuleType(
+          type,
+          rules.map((r) => evaluateRuleGroup(r, identity, segmentId)),
+        )
 
-  if (type === 'ALL') {
-    return allResults.every(Boolean)
-  } else if (type === 'ANY') {
-    return allResults.some(Boolean)
-  } else if (type === 'NONE') {
-    return !allResults.some(Boolean)
-  }
-  return false
+  return matchesConditions && matchesSubRules
 }
 
 /**
@@ -84,7 +122,6 @@ export function evaluateRuleGroup(ruleGroup, identity, segmentId = '') {
  */
 export function identityInSegment(segment, identity) {
   if (!segment.rules || segment.rules.length === 0) return false
-  // Flagsmith root rules evaluate as ALL by default
   return segment.rules.every((group) => evaluateRuleGroup(group, identity, segment.id))
 }
 
@@ -99,14 +136,16 @@ export function identityInSegment(segment, identity) {
  */
 export function evaluateFeature(feature, envState, segmentOverrides = [], identity) {
   // Sort segment overrides by priority (lowest number = highest precedence in Flagsmith)
-  const sortedOverrides = [...segmentOverrides].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
+  const getPriority = (o) => o.priority ?? o.segment?.priority ?? 0
+  const sortedOverrides = [...segmentOverrides].sort((a, b) => getPriority(a) - getPriority(b))
 
   for (const override of sortedOverrides) {
     if (override.segment && identityInSegment(override.segment, identity)) {
+      const priority = getPriority(override)
       return {
         enabled: override.enabled,
         value: override.value ?? null,
-        reason: `Segment override: "${override.segment.name}" (priority ${override.segment.priority ?? 0})`,
+        reason: `Segment override: "${override.segment.name}" (priority ${priority})`,
         matchedSegment: override.segment,
         ruleType: 'SEGMENT_OVERRIDE',
       }

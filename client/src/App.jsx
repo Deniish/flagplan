@@ -226,13 +226,11 @@ export default function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            feature: currentFeature,
-            currentEnvState: currentStatePayload,
-            currentOverrides: [],
+            envApiKey: currentEnv?.api_key,
+            featureId: currentFeature.id,
             proposedEnvState: proposedEnvPayload,
             proposedOverrides,
             rolloutPercentage: proposedEnabled ? rolloutPercentage : 0,
-            segments: overview.segments || [],
           }),
         })
 

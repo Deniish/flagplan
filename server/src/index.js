@@ -70,29 +70,60 @@ app.post('/api/agent/prompt', async (req, res) => {
   }
 })
 
-// Blast-radius simulator (Pure fast computation < 5ms, no external AI wait)
-app.post('/api/simulate', (req, res) => {
+// Blast-radius simulator (Pure fast computation from cached project snapshot)
+app.post('/api/simulate', async (req, res) => {
   try {
     const {
-      feature,
-      currentEnvState,
-      currentOverrides = [],
+      envApiKey,
+      featureId,
+      feature: reqFeature,
+      currentEnvState: reqCurrentEnvState,
+      currentOverrides: reqCurrentOverrides,
       proposedEnvState,
       proposedOverrides = [],
       rolloutPercentage = 100,
-      segments = [],
+      segments: reqSegments,
     } = req.body
 
+    const resolvedFeatureId = Number(featureId ?? reqFeature?.id)
+    const fullData = await getFullProjectData()
+    const feature =
+      fullData.features.find((f) => f.id === resolvedFeatureId) || reqFeature
+
     if (!feature) {
-      return res.status(400).json({ error: 'Feature object is required' })
+      return res.status(400).json({ error: 'Valid featureId or feature is required' })
     }
+
+    const targetEnv =
+      fullData.environments.find((e) => e.api_key === envApiKey) || fullData.environments[0]
+    const envStates = fullData.envFeatureStates[targetEnv?.api_key] || []
+    const liveState = envStates.find((s) => s.feature === feature.id)
+
+    const currentEnvState = liveState
+      ? { enabled: liveState.enabled, value: liveState.feature_state_value }
+      : reqCurrentEnvState || { enabled: false, value: null }
+
+    const currentOverrides =
+      fullData.envSegmentOverrides?.[targetEnv?.api_key]?.[feature.id] ||
+      reqCurrentOverrides ||
+      []
+
+    // Merge any proposed segment override with existing live overrides
+    const mergedProposedOverrides = [...currentOverrides]
+    for (const po of proposedOverrides) {
+      const idx = mergedProposedOverrides.findIndex((c) => c.segment?.id === po.segment?.id)
+      if (idx >= 0) mergedProposedOverrides[idx] = po
+      else mergedProposedOverrides.unshift(po)
+    }
+
+    const segments = fullData.segments || reqSegments || []
 
     const diff = computeSimulationDiff({
       feature,
-      currentEnvState: currentEnvState || { enabled: false, value: null },
+      currentEnvState,
       currentOverrides,
       proposedEnvState: proposedEnvState || { enabled: false, value: null },
-      proposedOverrides,
+      proposedOverrides: mergedProposedOverrides,
       rolloutPercentage,
       segments,
       population: POPULATION,
@@ -157,8 +188,11 @@ app.post('/api/trace', async (req, res) => {
 
     for (const feat of fullData.features) {
       const state = envStates.find((s) => s.feature === feat.id)
-      const envDefault = { enabled: state ? state.enabled : false, value: state ? state.feature_state_value : null }
-      const overrides = []
+      const envDefault = {
+        enabled: state ? state.enabled : false,
+        value: state ? state.feature_state_value : null,
+      }
+      const overrides = fullData.envSegmentOverrides?.[targetEnv.api_key]?.[feat.id] || []
 
       const evaluation = evaluateFeature(feat, envDefault, overrides, user)
       evaluations.push({

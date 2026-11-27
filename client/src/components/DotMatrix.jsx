@@ -211,6 +211,10 @@ export default function DotMatrix({ dots = [], isLoading = false, onSelectUser }
         )}
       </div>
 
+      <p className="mt-2.5 text-[11px] text-slate-400">
+        Note: Percentage rules are simulated with FlagPlan&apos;s own MD5 hashing and may not match Flagsmith&apos;s exact buckets.
+      </p>
+
       {/* Exact Cursor-Adjacent Fixed Tooltip */}
       {hoveredDot && (
         <div

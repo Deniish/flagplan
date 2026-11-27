@@ -1,17 +1,21 @@
 // Thin Management API client. Server-side only: the token must never reach the browser.
-const BASE = process.env.FLAGSMITH_API_URL || 'https://api.flagsmith.com/api/v1'
+function getBaseUrl() {
+  return process.env.FLAGSMITH_API_URL || 'https://api.flagsmith.com/api/v1'
+}
 
 async function call(method, path, body) {
   const token = process.env.FLAGSMITH_MANAGEMENT_TOKEN
   if (!token) throw new Error('FLAGSMITH_MANAGEMENT_TOKEN is missing. Add it to server/.env')
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(`${getBaseUrl()}${path}`, {
     method,
     headers: { Authorization: `Api-Key ${token}`, 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
   })
   if (!res.ok) {
     const detail = (await res.text()).slice(0, 500)
-    throw new Error(`Flagsmith ${res.status} on ${method} ${path}: ${detail}`)
+    const err = new Error(`Flagsmith ${res.status} on ${method} ${path}: ${detail}`)
+    err.statusCode = res.status
+    throw err
   }
   return res.status === 204 ? null : res.json()
 }
@@ -61,11 +65,57 @@ export function invalidateProjectCache() {
 }
 
 /**
+ * Normalizes environment default feature states and per-feature segment overrides
+ * from a Flagsmith Environment Document (/environments/{api_key}/document/).
+ */
+function parseEnvironmentDocument(doc, segmentsById) {
+  const envStates = (doc.feature_states || [])
+    .filter((fs) => !fs.feature_segment)
+    .map((fs) => ({
+      id: fs.django_id ?? fs.id,
+      feature: typeof fs.feature === 'object' ? fs.feature.id : fs.feature,
+      enabled: Boolean(fs.enabled),
+      feature_state_value: fs.feature_state_value ?? null,
+      feature_segment: null,
+    }))
+
+  const overridesByFeature = {}
+  const docSegments = doc.project?.segments || []
+
+  for (const seg of docSegments) {
+    const meta = segmentsById.get(seg.id)
+    const normalizedSeg = {
+      id: seg.id,
+      name: seg.name,
+      description: meta?.description || '',
+      rules: seg.rules || meta?.rules || [],
+    }
+
+    for (const sfs of seg.feature_states || []) {
+      const featureId = typeof sfs.feature === 'object' ? sfs.feature.id : sfs.feature
+      if (!featureId) continue
+      if (!overridesByFeature[featureId]) {
+        overridesByFeature[featureId] = []
+      }
+      overridesByFeature[featureId].push({
+        segment: normalizedSeg,
+        enabled: Boolean(sfs.enabled),
+        value: sfs.feature_state_value ?? null,
+        priority: sfs.feature_segment?.priority ?? sfs.priority ?? 0,
+      })
+    }
+  }
+
+  return { envStates, overridesByFeature }
+}
+
+/**
  * Fetches the entire project snapshot:
  * - environments
  * - features
  * - segments with rules
  * - feature states per environment
+ * - real segment overrides per feature per environment
  * Uses a 60s in-memory cache so UI switching and FlagTrace lookups are instant.
  */
 export async function getFullProjectData(forceRefresh = false) {
@@ -83,21 +133,37 @@ export async function getFullProjectData(forceRefresh = false) {
   const environments = items(envData)
   const features = items(featureData)
   const segments = items(segmentData)
+  const segmentsById = new Map(segments.map((s) => [s.id, s]))
 
-  // Fetch feature states across all environments in parallel
-  const envStatesEntries = await Promise.all(
+  // Fetch environment document (includes real segment overrides + defaults) in parallel
+  const envEntries = await Promise.all(
     environments.map(async (env) => {
       try {
-        const states = items(await get(`/environments/${env.api_key}/featurestates/`))
-        return [env.api_key, states]
+        const doc = await get(`/environments/${env.api_key}/document/`)
+        const { envStates, overridesByFeature } = parseEnvironmentDocument(doc, segmentsById)
+        return { apiKey: env.api_key, envStates, overridesByFeature }
       } catch (err) {
-        console.warn(`Could not fetch feature states for env ${env.name}:`, err.message)
-        return [env.api_key, []]
+        // Fallback to /featurestates/ if /document/ is unavailable (e.g. minimal mock)
+        try {
+          const states = items(await get(`/environments/${env.api_key}/featurestates/`))
+          return { apiKey: env.api_key, envStates: states, overridesByFeature: {} }
+        } catch (fallbackErr) {
+          console.warn(
+            `Could not fetch feature states for env ${env.name}:`,
+            fallbackErr.message || err.message,
+          )
+          return { apiKey: env.api_key, envStates: [], overridesByFeature: {} }
+        }
       }
     }),
   )
 
-  const envFeatureStates = Object.fromEntries(envStatesEntries)
+  const envFeatureStates = {}
+  const envSegmentOverrides = {}
+  for (const entry of envEntries) {
+    envFeatureStates[entry.apiKey] = entry.envStates
+    envSegmentOverrides[entry.apiKey] = entry.overridesByFeature
+  }
 
   projectCache = {
     project,
@@ -105,13 +171,14 @@ export async function getFullProjectData(forceRefresh = false) {
     features,
     segments,
     envFeatureStates,
+    envSegmentOverrides,
   }
   projectCacheTime = Date.now()
   return projectCache
 }
 
 /**
- * Updates a feature state in a given environment.
+ * Updates an environment default feature state in a given environment.
  * Supports both legacy environments and environments with Feature Versioning v2 enabled.
  */
 export async function updateFeatureState({ env, featureId, featureStateId, enabled, value }) {
@@ -125,11 +192,11 @@ export async function updateFeatureState({ env, featureId, featureStateId, enabl
       description: 'Applied via FlagPlan Safe Mode',
     })
 
-    // 2. Fetch the draft feature state
+    // 2. Fetch the draft feature states and pick the environment default (feature_segment === null)
     const fsList = items(
       await get(`/environments/${envId}/features/${featureId}/versions/${draft.uuid}/featurestates/`),
     )
-    const targetState = fsList[0]
+    const targetState = fsList.find((s) => !s.feature_segment) || fsList[0]
     if (!targetState) {
       throw new Error('No feature state found inside draft version')
     }
@@ -138,7 +205,8 @@ export async function updateFeatureState({ env, featureId, featureStateId, enabl
     const patchPayload = {}
     if (enabled !== undefined) patchPayload.enabled = enabled
     if (value !== undefined) {
-      patchPayload.feature_state_value = typeof value === 'object' ? JSON.stringify(value) : String(value)
+      patchPayload.feature_state_value =
+        value === null ? null : typeof value === 'object' ? JSON.stringify(value) : String(value)
     }
 
     await patch(
@@ -165,7 +233,8 @@ export async function updateFeatureState({ env, featureId, featureStateId, enabl
   const payload = {}
   if (enabled !== undefined) payload.enabled = enabled
   if (value !== undefined) {
-    payload.feature_state_value = typeof value === 'object' ? JSON.stringify(value) : String(value)
+    payload.feature_state_value =
+      value === null ? null : typeof value === 'object' ? JSON.stringify(value) : String(value)
   }
   const result = await patch(`/environments/${envApiKey}/featurestates/${featureStateId}/`, payload)
   invalidateProjectCache()
