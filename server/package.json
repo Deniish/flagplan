@@ -6,7 +6,8 @@
     "dev": "node --env-file=.env --watch src/index.js",
     "start": "node --env-file=.env src/index.js",
     "verify": "node --env-file=.env src/verify.js",
-    "seed": "node --env-file=.env src/seed.js"
+    "seed": "node --env-file=.env src/seed.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
