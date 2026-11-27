@@ -3,12 +3,14 @@ import DotMatrix from './components/DotMatrix'
 import AiReviewCard from './components/AiReviewCard'
 import SegmentImpactBar from './components/SegmentImpactBar'
 import FlagTraceView from './components/FlagTraceView'
+import ActivityView from './components/ActivityView'
 import ApplyModal from './components/ApplyModal'
 import ToastContainer from './components/Toast'
 import { Skeleton } from './components/Skeleton'
 import {
   IconSliders,
   IconSearch,
+  IconActivity,
   IconTerminal,
   IconArrowRight,
   IconRefresh,
@@ -16,7 +18,7 @@ import {
 } from './components/Icons'
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('simulator') // 'simulator' | 'trace'
+  const [activeTab, setActiveTab] = useState('simulator') // 'simulator' | 'trace' | 'activity'
   const [overview, setOverview] = useState(null)
   const [isOverviewLoading, setIsOverviewLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -45,10 +47,16 @@ export default function App() {
   // FlagTrace selected user
   const [traceUserId, setTraceUserId] = useState('usr_0001')
 
-  // Apply Modal state
+  // Proposal & Apply Modal state
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false)
+  const [activeProposal, setActiveProposal] = useState(null)
+  const [isCreatingProposal, setIsCreatingProposal] = useState(false)
+  const [proposalError, setProposalError] = useState('')
+  const [adminPin, setAdminPin] = useState('')
   const [isApplying, setIsApplying] = useState(false)
+  const [isReverting, setIsReverting] = useState(false)
   const [applyResult, setApplyResult] = useState(null)
+  const [revertResult, setRevertResult] = useState(null)
 
   // Toast notifications
   const [toasts, setToasts] = useState([])
@@ -303,44 +311,111 @@ export default function App() {
     overview,
   ])
 
-  // Handle live apply to Flagsmith
-  const handleConfirmApply = async () => {
+  // Step 3: Create server-side proposal before opening approval dialog
+  const handleOpenApplyModal = async () => {
     if (!proposedChange || applyDisabledReason) return
-    setIsApplying(true)
+    setApplyResult(null)
+    setRevertResult(null)
+    setProposalError('')
+    setActiveProposal(null)
+    setIsApplyModalOpen(true)
+    setIsCreatingProposal(true)
+
     try {
-      const res = await fetch('/api/flagsmith/apply', {
+      const res = await fetch('/api/proposals', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          envApiKey: currentEnv.api_key,
+          featureId: currentFeature.id,
           change: proposedChange,
         }),
       })
+      const data = await res.json()
+      if (!res.ok) {
+        setProposalError(data.error || 'Could not create proposal')
+      } else {
+        setActiveProposal(data.proposal)
+      }
+    } catch (err) {
+      setProposalError(err.message)
+    } finally {
+      setIsCreatingProposal(false)
+    }
+  }
 
+  // Step 3: Approve stored proposal (server enforces PIN, expiry, and conflict check)
+  const handleConfirmApply = async () => {
+    if (!activeProposal || !adminPin.trim()) return
+    setIsApplying(true)
+    try {
+      const res = await fetch(`/api/proposals/${activeProposal.id}/approve`, {
+        method: 'POST',
+        headers: { 'x-admin-pin': adminPin },
+      })
+
+      const data = await res.json()
       if (res.ok) {
-        const data = await res.json()
         setApplyResult(data)
+        setActiveProposal(data.proposal)
         addToast({
           title: `Published ${currentFeature.name}`,
-          description: `Flag updated to ${proposedEnabled ? 'ENABLED' : 'DISABLED'} in ${currentEnv.name}.`,
+          description: `Flag updated to ${data.proposal?.change?.enabled ? 'ENABLED' : 'DISABLED'} in ${currentEnv.name}.`,
           type: 'success',
         })
         await fetchOverview(true)
       } else {
-        const errData = await res.json()
         addToast({
-          title: 'Failed to publish to Flagsmith',
-          description: errData.error,
+          title: 'Approval rejected',
+          description: data.error || 'Failed to apply proposal',
           type: 'error',
         })
       }
     } catch (err) {
       addToast({
-        title: 'Network error applying change',
+        title: 'Network error applying proposal',
         description: err.message,
         type: 'error',
       })
     } finally {
       setIsApplying(false)
+    }
+  }
+
+  // Step 3: Revert an applied proposal
+  const handleRevertApplied = async () => {
+    if (!activeProposal || !adminPin.trim()) return
+    setIsReverting(true)
+    try {
+      const res = await fetch(`/api/proposals/${activeProposal.id}/revert`, {
+        method: 'POST',
+        headers: { 'x-admin-pin': adminPin },
+      })
+      const data = await res.json()
+      if (res.ok) {
+        setRevertResult(data)
+        setActiveProposal(data.proposal)
+        addToast({
+          title: `Reverted ${currentFeature.name}`,
+          description: `Restored previous state in ${currentEnv.name}.`,
+          type: 'success',
+        })
+        await fetchOverview(true)
+      } else {
+        addToast({
+          title: 'Revert failed',
+          description: data.error || 'Could not revert proposal',
+          type: 'error',
+        })
+      }
+    } catch (err) {
+      addToast({
+        title: 'Network error reverting',
+        description: err.message,
+        type: 'error',
+      })
+    } finally {
+      setIsReverting(false)
     }
   }
 
@@ -457,7 +532,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Center Tabs: Simulator vs FlagTrace */}
+          {/* Center Tabs: Simulator vs FlagTrace vs Activity */}
           <nav className="flex rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 text-xs font-medium">
             <button
               onClick={() => setActiveTab('simulator')}
@@ -480,6 +555,17 @@ export default function App() {
             >
               <IconSearch className="h-3.5 w-3.5" />
               FlagTrace
+            </button>
+            <button
+              onClick={() => setActiveTab('activity')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 transition-all ${
+                activeTab === 'activity'
+                  ? 'bg-white font-semibold text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <IconActivity className="h-3.5 w-3.5" />
+              Activity
             </button>
           </nav>
 
@@ -539,6 +625,13 @@ export default function App() {
             selectedEnvKey={selectedEnvKey}
             selectedEnvName={currentEnv?.name}
             onBackToSimulator={() => setActiveTab('simulator')}
+          />
+        ) : activeTab === 'activity' ? (
+          <ActivityView
+            adminPin={adminPin}
+            onChangeAdminPin={setAdminPin}
+            onReverted={() => fetchOverview(true)}
+            addToast={addToast}
           />
         ) : (
           <div className="space-y-6">
@@ -803,10 +896,7 @@ export default function App() {
               aiReview={aiReview}
               isLoading={isOverviewLoading || isAiLoading}
               applyDisabledReason={applyDisabledReason}
-              onOpenApplyModal={() => {
-                setApplyResult(null)
-                setIsApplyModalOpen(true)
-              }}
+              onOpenApplyModal={handleOpenApplyModal}
               isApplying={isApplying}
             />
           </div>
@@ -821,13 +911,21 @@ export default function App() {
         env={currentEnv}
         proposedChange={proposedChange}
         applyDisabledReason={applyDisabledReason}
+        proposal={activeProposal}
+        isCreatingProposal={isCreatingProposal}
+        proposalError={proposalError}
         proposedState={{ enabled: proposedEnabled }}
         rolloutPercentage={rolloutPercentage}
         summary={simResults?.summary}
         aiReview={aiReview}
+        adminPin={adminPin}
+        onChangeAdminPin={setAdminPin}
         onConfirmApply={handleConfirmApply}
+        onRevertApplied={handleRevertApplied}
         isApplying={isApplying}
+        isReverting={isReverting}
         applyResult={applyResult}
+        revertResult={revertResult}
       />
 
       {/* Toast Notifications */}

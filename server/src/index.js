@@ -10,6 +10,9 @@ import { POPULATION } from './population.js'
 import { computeSimulationDiff } from './diff.js'
 import { evaluateFeature } from './evaluator.js'
 import { assessRiskAndPlan, explainFlagTrace, parseRolloutPrompt } from './gemini.js'
+import { createProposalStore, verifyAdminPin } from './proposals.js'
+
+const proposalStore = createProposalStore()
 
 const app = express()
 app.use(express.json())
@@ -258,44 +261,254 @@ function validateApplyableChange(change) {
   return null
 }
 
-// Apply change live to Flagsmith (Human-in-the-loop sign-off)
-app.post('/api/flagsmith/apply', async (req, res) => {
+// Step 3: Create a server-side proposal (loads live state itself, never trusts client state)
+app.post('/api/proposals', async (req, res) => {
   try {
-    const { change } = req.body
+    const { envApiKey, featureId, change } = req.body
     const rejection = validateApplyableChange(change)
     if (rejection) {
       return res.status(400).json({ error: rejection })
     }
+    if (change.envApiKey !== envApiKey || Number(change.featureId) !== Number(featureId)) {
+      return res.status(400).json({ error: 'Proposal envApiKey and featureId must match change.' })
+    }
 
-    const fullData = await getFullProjectData()
-    const env =
-      fullData.environments.find((e) => e.api_key === change.envApiKey) || {
-        api_key: change.envApiKey,
-      }
-    const states = fullData.envFeatureStates[env.api_key] || []
-    const currentState = states.find((s) => s.feature === Number(change.featureId))
+    const fullData = await getFullProjectData(true)
+    const env = fullData.environments.find((e) => e.api_key === envApiKey)
+    const feature = fullData.features.find((f) => f.id === Number(featureId))
+    if (!env || !feature) {
+      return res.status(404).json({ error: 'Environment or feature not found in Flagsmith.' })
+    }
 
-    console.log(
-      `Applying change to Flagsmith: env=${env.name || change.envApiKey}, featureId=${change.featureId}, enabled=${change.enabled}`,
-    )
+    const envStates = fullData.envFeatureStates[env.api_key] || []
+    const liveState = envStates.find((s) => s.feature === feature.id)
+    const currentEnvState = {
+      enabled: liveState ? Boolean(liveState.enabled) : false,
+      value: liveState ? liveState.feature_state_value : null,
+    }
+    const currentOverrides = fullData.envSegmentOverrides?.[env.api_key]?.[feature.id] || []
+
+    const diff = computeSimulationDiff({
+      feature,
+      currentEnvState,
+      currentOverrides,
+      proposedEnvState: { enabled: change.enabled, value: currentEnvState.value },
+      proposedOverrides: currentOverrides,
+      rolloutPercentage: change.rolloutPercentage,
+      segments: fullData.segments || [],
+      population: POPULATION,
+    })
+
+    const proposal = proposalStore.createProposal({
+      envApiKey: env.api_key,
+      envName: env.name,
+      featureId: feature.id,
+      featureName: feature.name,
+      change,
+      previousState: {
+        enabled: currentEnvState.enabled,
+        value: currentEnvState.value,
+        featureStateId: liveState?.id ?? null,
+      },
+      simulationSummary: diff.summary,
+    })
+
+    res.status(201).json({ proposal })
+  } catch (err) {
+    console.error('Create proposal error:', err)
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// Step 3: Approve & apply a stored proposal (uses stored change only, enforces PIN, expiry & 409 conflict check)
+app.post('/api/proposals/:id/approve', async (req, res) => {
+  try {
+    const pin = req.get('x-admin-pin')
+    if (!verifyAdminPin(pin, process.env.ADMIN_PIN)) {
+      return res.status(401).json({ error: 'Invalid or missing x-admin-pin.' })
+    }
+
+    const proposal = proposalStore.getProposal(req.params.id)
+    if (!proposal) {
+      return res.status(404).json({ error: 'Proposal not found.' })
+    }
+
+    if (proposal.status !== 'PENDING') {
+      return res.status(409).json({
+        error: `Proposal cannot be applied (status is ${proposal.status}).`,
+      })
+    }
+
+    if (Date.now() > proposal.expiresAt) {
+      proposal.status = 'EXPIRED'
+      proposalStore.appendAuditEvent({
+        eventType: 'expired',
+        proposalId: proposal.id,
+        featureId: proposal.featureId,
+        featureName: proposal.featureName,
+        envApiKey: proposal.envApiKey,
+        envName: proposal.envName,
+        summary: `Proposal expired before approval for ${proposal.featureName}`,
+      })
+      return res.status(410).json({ error: 'Proposal expired. Please create a new simulation.' })
+    }
+
+    // Re-fetch live state to detect external changes before applying
+    const fullData = await getFullProjectData(true)
+    const env = fullData.environments.find((e) => e.api_key === proposal.envApiKey)
+    if (!env) {
+      return res.status(404).json({ error: 'Target environment no longer exists.' })
+    }
+    const envStates = fullData.envFeatureStates[env.api_key] || []
+    const liveState = envStates.find((s) => s.feature === proposal.featureId)
+    const liveEnabled = liveState ? Boolean(liveState.enabled) : false
+    const liveValue = liveState ? liveState.feature_state_value ?? null : null
+
+    if (
+      liveEnabled !== proposal.previousState.enabled ||
+      JSON.stringify(liveValue) !== JSON.stringify(proposal.previousState.value ?? null)
+    ) {
+      proposal.status = 'REJECTED'
+      proposalStore.appendAuditEvent({
+        eventType: 'rejected',
+        proposalId: proposal.id,
+        featureId: proposal.featureId,
+        featureName: proposal.featureName,
+        envApiKey: proposal.envApiKey,
+        envName: proposal.envName,
+        summary: `Conflict: ${proposal.featureName} changed externally in Flagsmith; please re-simulate`,
+      })
+      return res.status(409).json({
+        error: 'Live state in Flagsmith changed since this proposal was created. Please re-simulate.',
+      })
+    }
+
+    proposalStore.appendAuditEvent({
+      eventType: 'approved',
+      proposalId: proposal.id,
+      featureId: proposal.featureId,
+      featureName: proposal.featureName,
+      envApiKey: proposal.envApiKey,
+      envName: proposal.envName,
+      summary: `Human sign-off approved for ${proposal.featureName} in ${proposal.envName}`,
+    })
+
     const result = await updateFeatureState({
       env,
-      featureId: Number(change.featureId),
-      featureStateId: currentState?.id,
-      enabled: change.enabled,
+      featureId: proposal.featureId,
+      featureStateId: liveState?.id ?? proposal.previousState.featureStateId,
+      enabled: proposal.change.enabled,
+    })
+
+    proposal.status = 'APPLIED'
+    proposal.appliedAt = new Date().toISOString()
+    proposal.applyResult = result
+
+    proposalStore.appendAuditEvent({
+      eventType: 'applied',
+      proposalId: proposal.id,
+      featureId: proposal.featureId,
+      featureName: proposal.featureName,
+      envApiKey: proposal.envApiKey,
+      envName: proposal.envName,
+      summary: `Applied ${proposal.change.enabled ? 'ENABLED' : 'DISABLED'} to ${proposal.featureName} in ${proposal.envName}`,
     })
 
     res.json({
       ok: true,
-      message: 'Feature state updated successfully in Flagsmith',
-      appliedAt: new Date().toISOString(),
-      change,
+      message: 'Proposal approved and applied to Flagsmith.',
+      appliedAt: proposal.appliedAt,
+      proposal,
       result,
     })
   } catch (err) {
-    console.error('Apply error:', err)
+    console.error('Approve proposal error:', err)
     res.status(500).json({ error: err.message })
   }
+})
+
+// Step 3: Reject a pending proposal explicitly
+app.post('/api/proposals/:id/reject', (req, res) => {
+  const proposal = proposalStore.getProposal(req.params.id)
+  if (!proposal) return res.status(404).json({ error: 'Proposal not found.' })
+  if (proposal.status !== 'PENDING') {
+    return res.status(409).json({ error: `Proposal is already ${proposal.status}.` })
+  }
+  proposal.status = 'REJECTED'
+  proposalStore.appendAuditEvent({
+    eventType: 'rejected',
+    proposalId: proposal.id,
+    featureId: proposal.featureId,
+    featureName: proposal.featureName,
+    envApiKey: proposal.envApiKey,
+    envName: proposal.envName,
+    summary: `Proposal rejected by reviewer for ${proposal.featureName}`,
+  })
+  res.json({ ok: true, proposal })
+})
+
+// Step 3: Revert an applied proposal back to previousState
+app.post('/api/proposals/:id/revert', async (req, res) => {
+  try {
+    const pin = req.get('x-admin-pin')
+    if (!verifyAdminPin(pin, process.env.ADMIN_PIN)) {
+      return res.status(401).json({ error: 'Invalid or missing x-admin-pin.' })
+    }
+
+    const proposal = proposalStore.getProposal(req.params.id)
+    if (!proposal) {
+      return res.status(404).json({ error: 'Proposal not found.' })
+    }
+    if (proposal.status !== 'APPLIED') {
+      return res.status(409).json({
+        error: `Only APPLIED proposals can be reverted (status is ${proposal.status}).`,
+      })
+    }
+
+    const fullData = await getFullProjectData(true)
+    const env = fullData.environments.find((e) => e.api_key === proposal.envApiKey)
+    if (!env) {
+      return res.status(404).json({ error: 'Target environment not found.' })
+    }
+    const envStates = fullData.envFeatureStates[env.api_key] || []
+    const liveState = envStates.find((s) => s.feature === proposal.featureId)
+
+    const result = await updateFeatureState({
+      env,
+      featureId: proposal.featureId,
+      featureStateId: liveState?.id ?? proposal.previousState.featureStateId,
+      enabled: proposal.previousState.enabled,
+    })
+
+    proposal.status = 'REVERTED'
+    proposal.revertedAt = new Date().toISOString()
+
+    proposalStore.appendAuditEvent({
+      eventType: 'reverted',
+      proposalId: proposal.id,
+      featureId: proposal.featureId,
+      featureName: proposal.featureName,
+      envApiKey: proposal.envApiKey,
+      envName: proposal.envName,
+      summary: `Reverted ${proposal.featureName} in ${proposal.envName} back to ${proposal.previousState.enabled ? 'ENABLED' : 'DISABLED'}`,
+    })
+
+    res.json({
+      ok: true,
+      message: 'Reverted flag to previous state.',
+      revertedAt: proposal.revertedAt,
+      proposal,
+      result,
+    })
+  } catch (err) {
+    console.error('Revert proposal error:', err)
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// Step 3: Activity / audit log feed
+app.get('/api/activity', (_req, res) => {
+  res.json({ events: proposalStore.getActivity() })
 })
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
