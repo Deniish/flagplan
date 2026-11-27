@@ -110,9 +110,9 @@ export default function FlagTraceView({
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
-        user: traceData.user,
+        userId: traceData.user.id,
         featureName: targetEval.featureName,
-        evaluation: targetEval,
+        envApiKey: selectedEnvKey,
       }),
     })
       .then((r) => r.json())
@@ -130,7 +130,7 @@ export default function FlagTraceView({
     return () => {
       controller.abort()
     }
-  }, [traceData, selectedFeature])
+  }, [traceData, selectedFeature, selectedEnvKey])
 
   const user = traceData?.user
 
@@ -335,9 +335,16 @@ export default function FlagTraceView({
                   Trace Diagnosis
                 </h4>
               </div>
-              <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700">
-                {selectedFeature}
-              </span>
+              <div className="flex items-center gap-2">
+                {!isTraceLoading && !isExplainLoading && aiDiagnosis && (
+                  <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                    {aiDiagnosis.aiSource === 'gemini' ? 'Gemini' : 'Rule-based fallback'}
+                  </span>
+                )}
+                <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700">
+                  {selectedFeature}
+                </span>
+              </div>
             </div>
 
             {isTraceLoading || isExplainLoading ? (

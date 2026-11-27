@@ -154,6 +154,7 @@ export default function App() {
   }, [currentEnv, currentFeature, activeSegmentOverride, proposedEnabled, rolloutPercentage])
 
   const applyDisabledReason = useMemo(() => {
+    if (overview?.demoMode) return 'Demo mode is active (read-only).'
     if (!proposedChange) return 'Select a feature and environment first.'
     if (proposedChange.type !== 'ENV_DEFAULT' || proposedChange.segmentId != null) {
       return 'Segment overrides are preview-only for now.'
@@ -162,7 +163,7 @@ export default function App() {
       return 'Partial rollouts are preview-only for now.'
     }
     return ''
-  }, [proposedChange])
+  }, [proposedChange, overview?.demoMode])
 
   // Switch Environment with clear toast notification
   const handleEnvironmentChange = (newEnvKey) => {
@@ -200,30 +201,15 @@ export default function App() {
 
   // Fast simulation + Debounced async Gemini AI review
   useEffect(() => {
-    if (!currentFeature || !overview) return
+    if (!currentFeature || !currentEnv || !overview) return
 
     let active = true
-    const currentStatePayload = {
-      enabled: currentFeatureState ? currentFeatureState.enabled : false,
-      value: currentFeatureState ? currentFeatureState.feature_state_value : null,
-    }
-
-    const proposedOverrides = []
-    if (activeSegmentOverride) {
-      const segObj = overview.segments.find((s) => s.id === Number(activeSegmentOverride))
-      if (segObj) {
-        proposedOverrides.push({
-          segment: segObj,
-          enabled: proposedEnabled,
-          value: null,
-          priority: 0,
-        })
-      }
-    }
-
-    const proposedEnvPayload = {
-      enabled: activeSegmentOverride ? currentStatePayload.enabled : proposedEnabled,
-      value: null,
+    const simPayload = {
+      envApiKey: currentEnv.api_key,
+      featureId: currentFeature.id,
+      proposedEnabled,
+      segmentId: activeSegmentOverride ? Number(activeSegmentOverride) : null,
+      rolloutPercentage: proposedEnabled ? rolloutPercentage : 100,
     }
 
     // 1. Fast local simulation (< 10ms)
@@ -233,13 +219,7 @@ export default function App() {
         const res = await fetch('/api/simulate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            envApiKey: currentEnv?.api_key,
-            featureId: currentFeature.id,
-            proposedEnvState: proposedEnvPayload,
-            proposedOverrides,
-            rolloutPercentage: proposedEnabled ? rolloutPercentage : 0,
-          }),
+          body: JSON.stringify(simPayload),
         })
 
         if (res.ok && active) {
@@ -260,18 +240,7 @@ export default function App() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 signal: controller.signal,
-                body: JSON.stringify({
-                  featureName: currentFeature.name,
-                  envName: currentEnv?.name || 'Production',
-                  summary: data.summary,
-                  segmentImpact: data.segmentImpact,
-                  proposedChange: {
-                    from: currentStatePayload,
-                    to: proposedEnvPayload,
-                    rolloutPercentage,
-                    overridesCount: proposedOverrides.length,
-                  },
-                }),
+                body: JSON.stringify(simPayload),
               })
 
               if (aiRes.ok && active) {
@@ -303,7 +272,6 @@ export default function App() {
     }
   }, [
     currentFeature,
-    currentFeatureState,
     currentEnv,
     proposedEnabled,
     activeSegmentOverride,
@@ -665,6 +633,7 @@ export default function App() {
               >
                 <input
                   type="text"
+                  maxLength={500}
                   value={agentPrompt}
                   onChange={(e) => setAgentPrompt(e.target.value)}
                   placeholder="e.g. 'Roll out new_checkout to 30% of paying customers' or 'Enable dark_mode for beta testers'"
@@ -712,7 +681,12 @@ export default function App() {
 
               {agentReasoning && (
                 <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs">
-                  <div className="font-semibold text-slate-900">Agent Plan Synthesized</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">Agent Plan Synthesized</span>
+                    <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                      Source: {agentReasoning.aiSource === 'gemini' ? 'Gemini' : 'Rule-based fallback'}
+                    </span>
+                  </div>
                   <p className="mt-1 leading-relaxed text-slate-600">
                     {agentReasoning.agentThought}
                   </p>

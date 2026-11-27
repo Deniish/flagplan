@@ -55,11 +55,16 @@ export default function AiReviewCard({
           {isLoading || !aiReview ? (
             <Skeleton className="h-6 w-32 rounded-full" />
           ) : (
-            <span
-              className={`inline-flex items-center rounded-full border px-3 py-0.5 text-xs font-semibold tabular-nums ${badgeColor}`}
-            >
-              {riskLevel} RISK ({riskScore}/100)
-            </span>
+            <>
+              <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                {aiReview.aiSource === 'gemini' ? 'Gemini' : 'Rule-based fallback'}
+              </span>
+              <span
+                className={`inline-flex items-center rounded-full border px-3 py-0.5 text-xs font-semibold tabular-nums ${badgeColor}`}
+              >
+                {riskLevel} RISK ({riskScore}/100)
+              </span>
+            </>
           )}
         </div>
       </div>
