@@ -11,7 +11,7 @@ const PADDING = 16
 const COLOR_ON = [48, 209, 88] // #30d158
 const COLOR_OFF = [255, 69, 58] // #ff453a
 const COLOR_ACCENT = [10, 132, 255] // #0a84ff
-const COLOR_NEUTRAL_LIGHT = [209, 209, 214] // #d1d1d6
+const COLOR_NEUTRAL_LIGHT = [186, 190, 200] // soft visible slate in light mode
 const COLOR_NEUTRAL_DARK = [72, 72, 74] // #48484a
 
 function getTargetRgb(dot, isDark) {
@@ -33,6 +33,8 @@ export default function DotMatrix({
   summary = null,
   isLoading = false,
   onSelectUser,
+  theme,
+  embedded = false,
 }) {
   const canvasRef = useRef(null)
   const currentColorsRef = useRef([])
@@ -43,10 +45,17 @@ export default function DotMatrix({
   const logicalWidth = (COLS - 1) * SPACING + PADDING * 2
   const logicalHeight = (ROWS - 1) * SPACING + PADDING * 2
 
-  const isDarkMode = () =>
-    typeof window !== 'undefined' &&
-    window.matchMedia &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
+  const isDarkMode = useCallback(() => {
+    if (theme === 'dark' || theme === 'light') return theme === 'dark'
+    if (typeof document !== 'undefined' && document.documentElement.dataset.theme) {
+      return document.documentElement.dataset.theme === 'dark'
+    }
+    return (
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+    )
+  }, [theme])
 
   const renderFrame = useCallback(
     (colors, hoverIdx, isDark) => {
@@ -58,8 +67,6 @@ export default function DotMatrix({
       if (canvas.width !== logicalWidth * dpr || canvas.height !== logicalHeight * dpr) {
         canvas.width = logicalWidth * dpr
         canvas.height = logicalHeight * dpr
-        canvas.style.width = `${logicalWidth}px`
-        canvas.style.height = `${logicalHeight}px`
       }
 
       ctx.save()
@@ -84,7 +91,7 @@ export default function DotMatrix({
 
           ctx.beginPath()
           ctx.arc(x, y, 7.4, 0, Math.PI * 2)
-          ctx.fillStyle = isDark ? '#2c2c2e' : '#ffffff'
+          ctx.fillStyle = isDark ? '#2c2c2e' : '#f2f3f6'
           ctx.fill()
           ctx.lineWidth = 1.5
           ctx.strokeStyle = '#0a84ff'
@@ -159,7 +166,7 @@ export default function DotMatrix({
     return () => {
       if (animRef.current) cancelAnimationFrame(animRef.current)
     }
-  }, [dots, isLoading, hoveredIndex, renderFrame])
+  }, [dots, isLoading, hoveredIndex, renderFrame, isDarkMode])
 
   const handleMouseMove = (e) => {
     const canvas = canvasRef.current
@@ -221,7 +228,7 @@ export default function DotMatrix({
   const unchangedCount = summary?.unchangedCount ?? dots.filter((d) => d.status === 'unchanged').length
 
   return (
-    <div className="mac-panel p-5" aria-live="polite">
+    <div className={embedded ? '' : 'mac-panel p-5'} aria-live="polite">
       {/* Apple Health-style Large Tabular Summary Strip */}
       <div className="mb-5 grid grid-cols-2 gap-4 border-b border-[var(--border-hairline)] pb-4 sm:grid-cols-4">
         <div>
@@ -292,11 +299,11 @@ export default function DotMatrix({
       </div>
 
       {/* Canvas Container */}
-      <div className="flex justify-center overflow-x-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)]/50 py-3">
+      <div className="flex justify-center overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)]/50 p-2">
         {isLoading ? (
           <div
-            className="px-4"
-            style={{ width: `${logicalWidth}px`, height: `${logicalHeight}px` }}
+            className="w-full"
+            style={{ maxWidth: `${logicalWidth}px`, aspectRatio: `${logicalWidth} / ${logicalHeight}` }}
           >
             <Skeleton className="h-full w-full rounded-lg opacity-75" />
           </div>
@@ -306,6 +313,11 @@ export default function DotMatrix({
             onMouseMove={handleMouseMove}
             onMouseLeave={handleMouseLeave}
             onClick={handleClick}
+            style={{
+              width: '100%',
+              maxWidth: `${logicalWidth}px`,
+              aspectRatio: `${logicalWidth} / ${logicalHeight}`,
+            }}
             className={hoveredDot ? 'cursor-pointer' : 'cursor-default'}
           />
         )}

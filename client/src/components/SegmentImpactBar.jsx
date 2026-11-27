@@ -1,16 +1,12 @@
 import { Skeleton } from './Skeleton'
 
-export default function SegmentImpactBar({ segmentImpact = [], isLoading = false }) {
-  return (
-    <div className="mac-panel p-4">
-      <div className="flex items-center justify-between">
-        <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">
-          Segment breakdown
-        </h3>
-        <span className="text-[12px] text-[var(--text-tertiary)]">Share affected</span>
-      </div>
-
-      <div className="mt-3.5 space-y-3.5">
+export default function SegmentImpactBar({
+  segmentImpact = [],
+  isLoading = false,
+  embedded = false,
+}) {
+  const body = (
+    <div className={embedded ? 'space-y-3.5' : 'mt-3.5 space-y-3.5'}>
         {isLoading || segmentImpact.length === 0 ? (
           [1, 2, 3, 4].map((row) => (
             <div key={row} className="space-y-1.5">
@@ -56,6 +52,19 @@ export default function SegmentImpactBar({ segmentImpact = [], isLoading = false
           })
         )}
       </div>
+  )
+
+  if (embedded) return body
+
+  return (
+    <div className="mac-panel p-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">
+          Segment breakdown
+        </h3>
+        <span className="text-[12px] text-[var(--text-tertiary)]">Share affected</span>
+      </div>
+      {body}
     </div>
   )
 }

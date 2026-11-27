@@ -21,6 +21,10 @@ import {
   Command,
   ListChecks,
   Lock,
+  Sun,
+  Moon,
+  GripVertical,
+  RotateCcw,
 } from 'lucide-react'
 
 const SW = 1.5
@@ -47,3 +51,7 @@ export const IconCopy = (props) => <Copy strokeWidth={SW} {...props} />
 export const IconCommand = (props) => <Command strokeWidth={SW} {...props} />
 export const IconLadder = (props) => <ListChecks strokeWidth={SW} {...props} />
 export const IconLock = (props) => <Lock strokeWidth={SW} {...props} />
+export const IconSun = (props) => <Sun strokeWidth={SW} {...props} />
+export const IconMoon = (props) => <Moon strokeWidth={SW} {...props} />
+export const IconGrip = (props) => <GripVertical strokeWidth={SW} {...props} />
+export const IconReset = (props) => <RotateCcw strokeWidth={SW} {...props} />

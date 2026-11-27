@@ -1,5 +1,15 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { IconSearch, IconSliders, IconFlag, IconUser, IconActivity, IconDrift } from './Icons'
+import {
+  IconSearch,
+  IconSliders,
+  IconFlag,
+  IconUser,
+  IconActivity,
+  IconDrift,
+  IconSun,
+  IconMoon,
+  IconReset,
+} from './Icons'
 
 export default function CommandPalette({
   isOpen,
@@ -8,6 +18,10 @@ export default function CommandPalette({
   onSelectScreen,
   onSelectFeature,
   onSelectUser,
+  theme,
+  onToggleTheme,
+  onOpenToggleWars,
+  onResetLayouts,
 }) {
   const [query, setQuery] = useState('')
   const [users, setUsers] = useState([])
@@ -70,8 +84,52 @@ export default function CommandPalette({
       action: () => onSelectUser(u.id),
     }))
 
-    return [...screens, ...featItems, ...userItems]
-  }, [query, features, users, onSelectScreen, onSelectFeature, onSelectUser])
+    const actions = [
+      {
+        id: 'action:theme',
+        group: 'Appearance',
+        label: theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode',
+        subtitle: 'Toggle workspace color theme',
+        icon: theme === 'dark' ? IconSun : IconMoon,
+        action: () => onToggleTheme?.(),
+      },
+      {
+        id: 'action:reset-layout',
+        group: 'Workspace',
+        label: 'Reset workspace panel layout',
+        subtitle: 'Restore default sidebar, column widths, and tab positions',
+        icon: IconReset,
+        action: () => onResetLayouts?.(),
+      },
+      {
+        id: 'action:toggle-wars',
+        group: 'Easter egg',
+        label: 'Toggle Wars pixel switch',
+        subtitle: 'Switch theme toggle to the Track 02 pixel toggle',
+        icon: IconFlag,
+        action: () => onOpenToggleWars?.(),
+      },
+    ].filter(
+      (a) =>
+        !q ||
+        a.label.toLowerCase().includes(q) ||
+        a.subtitle.toLowerCase().includes(q) ||
+        a.group.toLowerCase().includes(q),
+    )
+
+    return [...screens, ...actions, ...featItems, ...userItems]
+  }, [
+    query,
+    features,
+    users,
+    theme,
+    onSelectScreen,
+    onSelectFeature,
+    onSelectUser,
+    onToggleTheme,
+    onResetLayouts,
+    onOpenToggleWars,
+  ])
 
   const clampedIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : 0
 
