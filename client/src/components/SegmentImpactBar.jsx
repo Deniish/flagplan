@@ -5,6 +5,8 @@ export default function SegmentImpactBar({
   isLoading = false,
   embedded = false,
 }) {
+  const skeletonRows = segmentImpact.length > 0 ? segmentImpact.length : 4
+
   const body = (
     <div
       className={
@@ -12,15 +14,19 @@ export default function SegmentImpactBar({
           ? 'flex h-full min-h-0 flex-1 flex-col justify-between gap-3.5'
           : 'mt-3.5 space-y-3.5'
       }
+      aria-busy={isLoading}
     >
         {isLoading || segmentImpact.length === 0 ? (
-          [1, 2, 3, 4].map((row) => (
-            <div key={row} className="space-y-1.5">
-              <div className="flex justify-between">
-                <Skeleton className="h-3.5 w-32" />
-                <Skeleton className="h-3.5 w-8" />
+          Array.from({ length: skeletonRows }, (_, idx) => (
+            <div key={idx} className="text-[13px]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Skeleton className="h-[18px] w-28 rounded-md" />
+                  <Skeleton className="h-[14px] w-10 rounded-md" />
+                </div>
+                <Skeleton className="h-[18px] w-9 rounded-md" />
               </div>
-              <Skeleton className="h-1.5 w-full rounded-full" />
+              <Skeleton className="mt-1.5 h-1.5 w-full rounded-full" />
             </div>
           ))
         ) : (

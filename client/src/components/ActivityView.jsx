@@ -2,10 +2,11 @@ import { useEffect, useState, useCallback } from 'react'
 import { IconActivity, IconRefresh, IconLock } from './Icons'
 import { Skeleton } from './Skeleton'
 
-export default function ActivityView({ adminPin, onChangeAdminPin, onReverted, addToast }) {
+export default function ActivityView({ onReverted, addToast }) {
   const [events, setEvents] = useState([])
   const [isLoading, setIsLoading] = useState(true)
   const [revertingId, setRevertingId] = useState(null)
+  const [pin, setPin] = useState('')
 
   const loadActivity = useCallback(async () => {
     try {
@@ -27,7 +28,8 @@ export default function ActivityView({ adminPin, onChangeAdminPin, onReverted, a
   }, [loadActivity])
 
   const handleRevert = async (proposalId) => {
-    if (!adminPin.trim()) {
+    const submittedPin = pin.trim()
+    if (!submittedPin) {
       addToast?.({
         title: 'Admin PIN required',
         description: 'Enter ADMIN_PIN above before reverting an applied change.',
@@ -35,11 +37,12 @@ export default function ActivityView({ adminPin, onChangeAdminPin, onReverted, a
       })
       return
     }
+    setPin('')
     setRevertingId(proposalId)
     try {
       const res = await fetch(`/api/proposals/${proposalId}/revert`, {
         method: 'POST',
-        headers: { 'x-admin-pin': adminPin },
+        headers: { 'x-admin-pin': submittedPin },
       })
       const data = await res.json()
       if (!res.ok) {
@@ -100,8 +103,10 @@ export default function ActivityView({ adminPin, onChangeAdminPin, onReverted, a
             <IconLock className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-tertiary)]" />
             <input
               type="password"
-              value={adminPin}
-              onChange={(e) => onChangeAdminPin(e.target.value)}
+              value={pin}
+              onChange={(e) => setPin(e.target.value)}
+              autoComplete="off"
+              name="flagplan-activity-pin"
               placeholder="Admin PIN"
               aria-label="Admin PIN for reverts"
               className="mac-input min-h-[44px] w-40 pl-8 pr-3 text-[13px]"

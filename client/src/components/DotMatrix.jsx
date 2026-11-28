@@ -12,6 +12,10 @@ const COLOR_OFF = [255, 69, 58] // #ff453a
 const COLOR_ACCENT = [10, 132, 255] // #0a84ff
 const COLOR_NEUTRAL_LIGHT = [186, 190, 200]
 const COLOR_NEUTRAL_DARK = [72, 72, 74]
+const SKELETON_LIGHT_A = [206, 209, 218]
+const SKELETON_LIGHT_B = [178, 182, 194]
+const SKELETON_DARK_A = [58, 58, 60]
+const SKELETON_DARK_B = [88, 88, 92]
 
 function getTargetRgb(dot, isDark) {
   if (dot.status === 'turned_on') return COLOR_ON
@@ -90,6 +94,51 @@ export default function DotMatrix({
     )
   }, [theme])
 
+  const renderSkeletonFrame = useCallback(
+    (phase, isDark) => {
+      const canvas = canvasRef.current
+      if (!canvas) return
+      const ctx = canvas.getContext('2d')
+      const dpr = window.devicePixelRatio || 1
+      const { w, h, pad, stepX, stepY, baseRadius } = geom
+
+      const pxW = Math.round(w * dpr)
+      const pxH = Math.round(h * dpr)
+      if (canvas.width !== pxW || canvas.height !== pxH) {
+        canvas.width = pxW
+        canvas.height = pxH
+      }
+
+      const colA = isDark ? SKELETON_DARK_A : SKELETON_LIGHT_A
+      const colB = isDark ? SKELETON_DARK_B : SKELETON_LIGHT_B
+      const radius = baseRadius * 0.92
+      const nextColors = new Array(COLS * ROWS)
+
+      ctx.save()
+      ctx.scale(dpr, dpr)
+      ctx.clearRect(0, 0, w, h)
+
+      for (let i = 0; i < COLS * ROWS; i++) {
+        const col = i % COLS
+        const row = Math.floor(i / COLS)
+        const wave = 0.5 + 0.5 * Math.sin(col * 0.22 + row * 0.16 - phase)
+        const r = colA[0] + (colB[0] - colA[0]) * wave
+        const g = colA[1] + (colB[1] - colA[1]) * wave
+        const b = colA[2] + (colB[2] - colA[2]) * wave
+        nextColors[i] = [r, g, b]
+
+        ctx.beginPath()
+        ctx.arc(pad + col * stepX, pad + row * stepY, radius, 0, Math.PI * 2)
+        ctx.fillStyle = `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`
+        ctx.fill()
+      }
+
+      ctx.restore()
+      currentColorsRef.current = nextColors
+    },
+    [geom],
+  )
+
   const renderFrame = useCallback(
     (colors, hoverIdx, isDark) => {
       const canvas = canvasRef.current
@@ -152,9 +201,34 @@ export default function DotMatrix({
   )
 
   useEffect(() => {
-    if (isLoading || dots.length === 0) return
-
     const isDark = isDarkMode()
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+    if (isLoading) {
+      lastTargetSigRef.current = ''
+      if (animRef.current) cancelAnimationFrame(animRef.current)
+
+      if (reduceMotion) {
+        renderSkeletonFrame(0.8, isDark)
+        return
+      }
+
+      const startTime = performance.now()
+      const tickSkeleton = (now) => {
+        const phase = ((now - startTime) / 1000) * 3.8
+        renderSkeletonFrame(phase, isDark)
+        animRef.current = requestAnimationFrame(tickSkeleton)
+      }
+      animRef.current = requestAnimationFrame(tickSkeleton)
+      return () => {
+        if (animRef.current) cancelAnimationFrame(animRef.current)
+      }
+    }
+
+    if (dots.length === 0) return
+
     const targetColors = dots.map((d) => getTargetRgb(d, isDark))
     const targetSig = `${isDark ? 'd' : 'l'}:${dots
       .map((d) => (d.status === 'unchanged' ? (d.current ? '1' : '0') : d.status[0]))
@@ -162,10 +236,6 @@ export default function DotMatrix({
 
     const colorsChanged = lastTargetSigRef.current !== targetSig
     lastTargetSigRef.current = targetSig
-
-    const reduceMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
     if (
       reduceMotion ||
@@ -210,7 +280,7 @@ export default function DotMatrix({
     return () => {
       if (animRef.current) cancelAnimationFrame(animRef.current)
     }
-  }, [dots, isLoading, hoveredIndex, renderFrame, isDarkMode])
+  }, [dots, isLoading, hoveredIndex, renderFrame, renderSkeletonFrame, isDarkMode])
 
   const handleMouseMove = (e) => {
     const canvas = canvasRef.current
@@ -242,12 +312,12 @@ export default function DotMatrix({
   const handleMouseLeave = () => setHoveredIndex(null)
 
   const handleClick = () => {
-    if (hoveredIndex !== null && dots[hoveredIndex] && onSelectUser) {
+    if (!isLoading && hoveredIndex !== null && dots[hoveredIndex] && onSelectUser) {
       onSelectUser(dots[hoveredIndex].id)
     }
   }
 
-  const hoveredDot = hoveredIndex !== null ? dots[hoveredIndex] : null
+  const hoveredDot = !isLoading && hoveredIndex !== null ? dots[hoveredIndex] : null
 
   const tooltipStyle = (() => {
     if (typeof window === 'undefined') return { left: 0, top: 0 }
@@ -354,23 +424,16 @@ export default function DotMatrix({
         }`}
       >
         <div className={hasCustomHeight ? 'absolute inset-2 flex items-center justify-center' : 'flex items-center justify-center'}>
-          {isLoading ? (
-            <div
-              className="w-full"
-              style={{ width: `${geom.w}px`, height: `${geom.h}px`, maxWidth: '100%' }}
-            >
-              <Skeleton className="h-full w-full rounded-lg opacity-75" />
-            </div>
-          ) : (
-            <canvas
-              ref={canvasRef}
-              onMouseMove={handleMouseMove}
-              onMouseLeave={handleMouseLeave}
-              onClick={handleClick}
-              style={{ width: `${geom.w}px`, height: `${geom.h}px` }}
-              className={hoveredDot ? 'cursor-pointer' : 'cursor-default'}
-            />
-          )}
+          <canvas
+            ref={canvasRef}
+            onMouseMove={handleMouseMove}
+            onMouseLeave={handleMouseLeave}
+            onClick={handleClick}
+            aria-busy={isLoading}
+            aria-label={isLoading ? 'Loading population matrix' : '1,200 simulated identities'}
+            style={{ width: `${geom.w}px`, height: `${geom.h}px` }}
+            className={!isLoading && hoveredDot ? 'cursor-pointer' : 'cursor-default'}
+          />
         </div>
       </div>
 

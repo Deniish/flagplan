@@ -72,7 +72,7 @@ function requireWriteEnabled(req, res, next) {
 export function createApp({
   proposalStore = createProposalStore(),
   clientDist = DEFAULT_CLIENT_DIST,
-  generalRateLimitMax = 120,
+  generalRateLimitMax = 360,
   aiRateLimitMax = 10,
 } = {}) {
   const app = express()
@@ -110,6 +110,7 @@ export function createApp({
     max: generalRateLimitMax,
     standardHeaders: true,
     legacyHeaders: false,
+    skip: (req) => req.path === '/health',
     message: { error: 'Too many requests, please try again shortly.' },
   })
 

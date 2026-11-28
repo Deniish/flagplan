@@ -135,25 +135,59 @@ export async function getFullProjectData(forceRefresh = false) {
   const segments = items(segmentData)
   const segmentsById = new Map(segments.map((s) => [s.id, s]))
 
-  // Fetch environment document (includes real segment overrides + defaults) in parallel
+  // Fetch environment document (segments + overrides) alongside authoritative management /featurestates/
   const envEntries = await Promise.all(
     environments.map(async (env) => {
       try {
-        const doc = await get(`/environments/${env.api_key}/document/`)
-        const { envStates, overridesByFeature } = parseEnvironmentDocument(doc, segmentsById)
+        const [docResult, liveStatesResult] = await Promise.allSettled([
+          get(`/environments/${env.api_key}/document/`),
+          get(`/environments/${env.api_key}/featurestates/`),
+        ])
+
+        let envStates = []
+        let overridesByFeature = {}
+
+        if (docResult.status === 'fulfilled') {
+          const parsed = parseEnvironmentDocument(docResult.value, segmentsById)
+          envStates = parsed.envStates
+          overridesByFeature = parsed.overridesByFeature
+        }
+
+        // /featurestates/ reflects Feature Versioning v2 publishes immediately without Edge CDN lag
+        if (liveStatesResult.status === 'fulfilled') {
+          const mgmtDefaults = items(liveStatesResult.value).filter((fs) => !fs.feature_segment)
+          if (mgmtDefaults.length > 0) {
+            const byFeatureId = new Map(
+              mgmtDefaults.map((fs) => [
+                typeof fs.feature === 'object' ? fs.feature.id : fs.feature,
+                fs,
+              ]),
+            )
+
+            if (envStates.length > 0) {
+              envStates = envStates.map((st) => {
+                const fresh = byFeatureId.get(st.feature)
+                return fresh
+                  ? {
+                      ...st,
+                      id: fresh.id ?? st.id,
+                      enabled: Boolean(fresh.enabled),
+                      feature_state_value: fresh.feature_state_value ?? null,
+                    }
+                  : st
+              })
+            } else {
+              envStates = mgmtDefaults
+            }
+          }
+        } else if (docResult.status !== 'fulfilled') {
+          throw docResult.reason
+        }
+
         return { apiKey: env.api_key, envStates, overridesByFeature }
       } catch (err) {
-        // Fallback to /featurestates/ if /document/ is unavailable (e.g. minimal mock)
-        try {
-          const states = items(await get(`/environments/${env.api_key}/featurestates/`))
-          return { apiKey: env.api_key, envStates: states, overridesByFeature: {} }
-        } catch (fallbackErr) {
-          console.warn(
-            `Could not fetch feature states for env ${env.name}:`,
-            fallbackErr.message || err.message,
-          )
-          return { apiKey: env.api_key, envStates: [], overridesByFeature: {} }
-        }
+        console.warn(`Could not fetch feature states for env ${env.name}:`, err.message)
+        return { apiKey: env.api_key, envStates: [], overridesByFeature: {} }
       }
     }),
   )

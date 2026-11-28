@@ -17,8 +17,6 @@ export default function ApplyModal({
   rolloutPercentage = 100,
   summary,
   aiReview,
-  adminPin,
-  onChangeAdminPin,
   onConfirmApply,
   onRevertApplied,
   isApplying,
@@ -29,6 +27,8 @@ export default function ApplyModal({
 }) {
   const [holdProgress, setHoldProgress] = useState(0)
   const [isHolding, setIsHolding] = useState(false)
+  const [pin, setPin] = useState('')
+  const [revertPin, setRevertPin] = useState('')
   const holdRafRef = useRef(null)
   const holdStartRef = useRef(0)
   const triggeredRef = useRef(false)
@@ -42,12 +42,13 @@ export default function ApplyModal({
     }
   }, [])
 
-  useEffect(() => {
-    if (!isOpen) {
-      stopHold()
-      triggeredRef.current = false
-    }
-  }, [isOpen, stopHold])
+  const handleClose = useCallback(() => {
+    stopHold()
+    triggeredRef.current = false
+    setPin('')
+    setRevertPin('')
+    onClose()
+  }, [stopHold, onClose])
 
   useEffect(() => {
     return () => {
@@ -59,7 +60,7 @@ export default function ApplyModal({
     !isApplying &&
     !isCreatingProposal &&
     Boolean(proposal) &&
-    Boolean(adminPin.trim()) &&
+    Boolean(pin.trim()) &&
     !applyDisabledReason
 
   const startHold = () => {
@@ -76,7 +77,11 @@ export default function ApplyModal({
         stopHold()
         if (!triggeredRef.current) {
           triggeredRef.current = true
-          onConfirmApply()
+          const submittedPin = pin.trim()
+          setPin('')
+          if (submittedPin) {
+            onConfirmApply(submittedPin)
+          }
         }
         return
       }
@@ -132,7 +137,7 @@ export default function ApplyModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             aria-label="Close approval sheet"
           >
@@ -159,7 +164,7 @@ export default function ApplyModal({
             </div>
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               className="mt-5 min-h-[44px] w-full rounded-xl bg-[var(--accent)] text-[14px] font-semibold text-white hover:bg-[var(--accent-hover)]"
             >
               Done
@@ -183,24 +188,53 @@ export default function ApplyModal({
               <div>Published: {applyResult.appliedAt}</div>
               <div>State: {proposedState?.enabled ? 'Enabled' : 'Disabled'}</div>
             </div>
-            <div className="mt-5 flex gap-2.5">
-              <button
-                type="button"
-                onClick={onRevertApplied}
-                disabled={isReverting}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--sem-off)]/30 bg-[var(--sem-off)]/10 text-[13px] font-semibold text-[var(--sem-off-text)] transition-colors hover:bg-[var(--sem-off)]/15 disabled:opacity-50"
-              >
-                <IconRefresh className={`h-4 w-4 ${isReverting ? 'animate-spin' : ''}`} />
-                {isReverting ? 'Reverting…' : 'Revert change'}
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="min-h-[44px] flex-1 rounded-xl bg-[var(--accent)] text-[14px] font-semibold text-white hover:bg-[var(--accent-hover)]"
-              >
-                Done
-              </button>
-            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                const submittedRevertPin = revertPin.trim()
+                if (!submittedRevertPin || isReverting) return
+                setRevertPin('')
+                onRevertApplied(submittedRevertPin)
+              }}
+              className="mt-5 space-y-2.5 text-left"
+            >
+              <div>
+                <label
+                  htmlFor="revert-admin-pin-input"
+                  className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]"
+                >
+                  <IconLock className="h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+                  Re-enter Admin PIN to revert immediately
+                </label>
+                <input
+                  id="revert-admin-pin-input"
+                  type="password"
+                  value={revertPin}
+                  onChange={(e) => setRevertPin(e.target.value)}
+                  autoComplete="off"
+                  name="flagplan-revert-pin"
+                  placeholder="Enter ADMIN_PIN to unlock revert"
+                  className="mac-input mt-1 min-h-[42px] w-full px-3.5 text-[13px]"
+                />
+              </div>
+              <div className="flex gap-2.5">
+                <button
+                  type="submit"
+                  disabled={isReverting || !revertPin.trim()}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--sem-off)]/30 bg-[var(--sem-off)]/10 text-[13px] font-semibold text-[var(--sem-off-text)] transition-colors hover:bg-[var(--sem-off)]/15 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <IconRefresh className={`h-4 w-4 ${isReverting ? 'animate-spin' : ''}`} />
+                  {isReverting ? 'Reverting…' : 'Revert change'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="min-h-[44px] flex-1 rounded-xl bg-[var(--accent)] text-[14px] font-semibold text-white hover:bg-[var(--accent-hover)]"
+                >
+                  Done
+                </button>
+              </div>
+            </form>
           </div>
         ) : (
           <div className="mt-4 space-y-4">
@@ -285,8 +319,10 @@ export default function ApplyModal({
               <input
                 id="admin-pin-input"
                 type="password"
-                value={adminPin}
-                onChange={(e) => onChangeAdminPin(e.target.value)}
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+                autoComplete="off"
+                name="flagplan-approve-pin"
                 placeholder="Enter ADMIN_PIN to unlock confirmation"
                 className="mac-input mt-1.5 min-h-[44px] w-full px-3.5 text-[14px]"
               />
@@ -295,7 +331,7 @@ export default function ApplyModal({
             <div className="flex items-center justify-end gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 className="min-h-[44px] rounded-xl border border-[var(--border-strong)] bg-transparent px-4 text-[14px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 Cancel

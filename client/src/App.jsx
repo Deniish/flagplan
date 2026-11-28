@@ -144,7 +144,6 @@ export default function App() {
   const [activeProposal, setActiveProposal] = useState(null)
   const [isCreatingProposal, setIsCreatingProposal] = useState(false)
   const [proposalError, setProposalError] = useState('')
-  const [adminPin, setAdminPin] = useState('')
   const [isApplying, setIsApplying] = useState(false)
   const [isReverting, setIsReverting] = useState(false)
   const [applyResult, setApplyResult] = useState(null)
@@ -154,9 +153,14 @@ export default function App() {
   const [isCmdOpen, setIsCmdOpen] = useState(false)
   const [approvedPhases, setApprovedPhases] = useState({})
 
-  // Toast notifications
+  // Toast notifications & live sync refs
   const [toasts, setToasts] = useState([])
   const aiAbortRef = useRef(null)
+  const hasOverviewRef = useRef(false)
+  const didInitProposedRef = useRef(false)
+  const selectedEnvKeyRef = useRef('')
+  const selectedFeatureIdRef = useRef('')
+  const lastSimTriggerRef = useRef(null)
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -224,8 +228,17 @@ export default function App() {
     })
   }, [resetPlanLayout, addToast])
 
+  const findDefaultFeatureState = useCallback((states, featureId) => {
+    if (!Array.isArray(states) || !featureId) return null
+    return (
+      states.find((s) => s.feature === featureId && !s.feature_segment) ||
+      states.find((s) => s.feature === featureId) ||
+      null
+    )
+  }, [])
+
   const fetchOverview = useCallback(
-    async (forceRefresh = false) => {
+    async (forceRefresh = false, { syncProposed = false } = {}) => {
       try {
         if (forceRefresh) setIsRefreshing(true)
         else setIsOverviewLoading(true)
@@ -236,10 +249,26 @@ export default function App() {
           throw new Error(errData.error || 'Failed to fetch project data')
         }
         const data = await res.json()
+        hasOverviewRef.current = true
         setOverview(data)
 
-        setSelectedEnvKey((prev) => prev || data.environments?.[0]?.api_key || '')
-        setSelectedFeatureId((prev) => prev || data.features?.[0]?.id || '')
+        const resolvedEnvKey =
+          selectedEnvKeyRef.current || data.environments?.[0]?.api_key || ''
+        const resolvedFeatureId =
+          selectedFeatureIdRef.current || data.features?.[0]?.id || ''
+
+        selectedEnvKeyRef.current = resolvedEnvKey
+        selectedFeatureIdRef.current = resolvedFeatureId
+        setSelectedEnvKey((prev) => prev || resolvedEnvKey)
+        setSelectedFeatureId((prev) => prev || resolvedFeatureId)
+
+        if (!didInitProposedRef.current || syncProposed) {
+          didInitProposedRef.current = true
+          const states = data.envFeatureStates?.[resolvedEnvKey] || []
+          const liveState = findDefaultFeatureState(states, Number(resolvedFeatureId))
+          setProposedEnabled(Boolean(liveState?.enabled))
+        }
+
         setError(null)
 
         if (forceRefresh) {
@@ -250,13 +279,21 @@ export default function App() {
           })
         }
       } catch (err) {
-        setError(err.message)
+        if (hasOverviewRef.current) {
+          addToast({
+            title: 'Sync failed',
+            description: err.message,
+            type: 'error',
+          })
+        } else {
+          setError(err.message)
+        }
       } finally {
         setIsOverviewLoading(false)
         setIsRefreshing(false)
       }
     },
-    [addToast],
+    [addToast, findDefaultFeatureState],
   )
 
   useEffect(() => {
@@ -280,8 +317,8 @@ export default function App() {
 
   const currentFeatureState = useMemo(() => {
     if (!currentFeature || !currentEnvStates.length) return null
-    return currentEnvStates.find((s) => s.feature === currentFeature.id) || null
-  }, [currentFeature, currentEnvStates])
+    return findDefaultFeatureState(currentEnvStates, currentFeature.id)
+  }, [currentFeature, currentEnvStates, findDefaultFeatureState])
 
   const activeFlagsCount = useMemo(() => {
     return currentEnvStates.filter((s) => s.enabled && !s.feature_segment).length
@@ -314,14 +351,14 @@ export default function App() {
   }, [proposedChange, overview?.demoMode])
 
   const handleEnvironmentChange = (newEnvKey) => {
+    selectedEnvKeyRef.current = newEnvKey
     setSelectedEnvKey(newEnvKey)
     const targetEnv = overview?.environments?.find((e) => e.api_key === newEnvKey)
     if (targetEnv && overview) {
       const states = overview.envFeatureStates?.[targetEnv.api_key] || []
       const onCount = states.filter((s) => s.enabled && !s.feature_segment).length
-      const featState = currentFeature
-        ? states.find((s) => s.feature === currentFeature.id)
-        : null
+      const featState = currentFeature ? findDefaultFeatureState(states, currentFeature.id) : null
+      setProposedEnabled(Boolean(featState?.enabled))
 
       addToast({
         title: `Switched to ${targetEnv.name}`,
@@ -332,11 +369,13 @@ export default function App() {
   }
 
   const handleFeatureChange = (newFeatureId) => {
+    selectedFeatureIdRef.current = newFeatureId
     setSelectedFeatureId(newFeatureId)
     const feat = overview?.features?.find((f) => f.id === Number(newFeatureId))
     if (feat && currentEnv) {
-      const state = currentEnvStates.find((s) => s.feature === feat.id)
+      const state = findDefaultFeatureState(currentEnvStates, feat.id)
       const isOn = Boolean(state?.enabled)
+      setProposedEnabled(isOn)
       addToast({
         title: `Selected ${feat.name}`,
         description: `Currently ${isOn ? 'enabled' : 'disabled'} in ${currentEnv.name}.`,
@@ -345,11 +384,12 @@ export default function App() {
     }
   }
 
-  // Fast simulation + debounced async AI review
+  // Fast simulation (debounced on slider drag) + debounced async AI review
   useEffect(() => {
     if (!currentFeature || !currentEnv || !overview) return
 
     let active = true
+    const simController = new AbortController()
     const simPayload = {
       envApiKey: currentEnv.api_key,
       featureId: currentFeature.id,
@@ -358,17 +398,31 @@ export default function App() {
       rolloutPercentage: proposedEnabled ? rolloutPercentage : 100,
     }
 
+    const prevTrigger = lastSimTriggerRef.current
+    const isRolloutOnlyChange = Boolean(
+      prevTrigger &&
+        prevTrigger.envApiKey === simPayload.envApiKey &&
+        prevTrigger.featureId === simPayload.featureId &&
+        prevTrigger.proposedEnabled === simPayload.proposedEnabled &&
+        prevTrigger.segmentId === simPayload.segmentId &&
+        prevTrigger.overview === overview &&
+        prevTrigger.rolloutPercentage !== simPayload.rolloutPercentage,
+    )
+    lastSimTriggerRef.current = { ...simPayload, overview }
+
     const runFastSim = async () => {
-      if (!simResults) setIsSimulating(true)
+      setIsSimulating(true)
       try {
         const res = await fetch('/api/simulate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: simController.signal,
           body: JSON.stringify(simPayload),
         })
 
         if (res.ok && active) {
           const data = await res.json()
+          if (!active) return
           setSimResults(data)
           setIsSimulating(false)
 
@@ -403,15 +457,22 @@ export default function App() {
           }, 260)
         }
       } catch (err) {
-        console.error('Simulation error:', err)
+        if (err.name !== 'AbortError') {
+          console.error('Simulation error:', err)
+        }
+      } finally {
         if (active) setIsSimulating(false)
       }
     }
 
-    runFastSim()
+    const simTimer = setTimeout(() => {
+      if (active) runFastSim()
+    }, isRolloutOnlyChange ? 150 : 0)
 
     return () => {
       active = false
+      clearTimeout(simTimer)
+      simController.abort()
       if (aiAbortRef.current) aiAbortRef.current.abort()
     }
   }, [
@@ -455,13 +516,14 @@ export default function App() {
     }
   }
 
-  const handleConfirmApply = async () => {
-    if (!activeProposal || !adminPin.trim()) return
+  const handleConfirmApply = async (submittedPin) => {
+    const cleanPin = typeof submittedPin === 'string' ? submittedPin.trim() : ''
+    if (!activeProposal || !cleanPin) return
     setIsApplying(true)
     try {
       const res = await fetch(`/api/proposals/${activeProposal.id}/approve`, {
         method: 'POST',
-        headers: { 'x-admin-pin': adminPin },
+        headers: { 'x-admin-pin': cleanPin },
       })
 
       const data = await res.json()
@@ -492,13 +554,14 @@ export default function App() {
     }
   }
 
-  const handleRevertApplied = async () => {
-    if (!activeProposal || !adminPin.trim()) return
+  const handleRevertApplied = async (submittedPin) => {
+    const cleanPin = typeof submittedPin === 'string' ? submittedPin.trim() : ''
+    if (!activeProposal || !cleanPin) return
     setIsReverting(true)
     try {
       const res = await fetch(`/api/proposals/${activeProposal.id}/revert`, {
         method: 'POST',
-        headers: { 'x-admin-pin': adminPin },
+        headers: { 'x-admin-pin': cleanPin },
       })
       const data = await res.json()
       if (res.ok) {
@@ -509,7 +572,7 @@ export default function App() {
           description: `Restored previous state in ${currentEnv.name}.`,
           type: 'success',
         })
-        await fetchOverview(true)
+        await fetchOverview(true, { syncProposed: true })
       } else {
         addToast({
           title: 'Revert failed',
@@ -548,7 +611,10 @@ export default function App() {
           const matchFeat = overview.features.find(
             (f) => f.name.toLowerCase() === parsed.targetFeature.toLowerCase(),
           )
-          if (matchFeat) setSelectedFeatureId(matchFeat.id)
+          if (matchFeat) {
+            selectedFeatureIdRef.current = matchFeat.id
+            setSelectedFeatureId(matchFeat.id)
+          }
         }
 
         if (parsed.proposedEnabled !== undefined) {
@@ -609,14 +675,16 @@ export default function App() {
     const tgt = overview.envFeatureStates?.[envs[0].api_key] || []
     let count = 0
     for (const f of overview?.features || []) {
-      const a = src.find((x) => x.feature === f.id)
-      const b = tgt.find((x) => x.feature === f.id)
+      const a = findDefaultFeatureState(src, f.id)
+      const b = findDefaultFeatureState(tgt, f.id)
       if (Boolean(a?.enabled) !== Boolean(b?.enabled)) count++
     }
     return count
-  }, [overview])
+  }, [overview, findDefaultFeatureState])
 
   const handlePlanSync = ({ envApiKey, featureId, targetEnabled }) => {
+    selectedEnvKeyRef.current = envApiKey
+    selectedFeatureIdRef.current = featureId
     setSelectedEnvKey(envApiKey)
     setSelectedFeatureId(featureId)
     setProposedEnabled(targetEnabled)
@@ -859,16 +927,22 @@ export default function App() {
               <div>
                 <div className="font-medium text-[var(--text-primary)]">Proposed state</div>
                 <div className="text-[11px] text-[var(--text-tertiary)]">
-                  {proposedEnabled ? 'Enable feature' : 'Disable feature'}
+                  {isSimulating
+                    ? 'Updating simulation…'
+                    : proposedEnabled
+                      ? 'Enable feature'
+                      : 'Disable feature'}
                 </div>
               </div>
               <button
                 type="button"
                 role="switch"
                 aria-checked={proposedEnabled}
+                aria-busy={isSimulating}
                 aria-label="Toggle proposed flag state"
+                disabled={isOverviewLoading || isSimulating}
                 onClick={() => setProposedEnabled((v) => !v)}
-                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 ${
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-55 ${
                   proposedEnabled ? 'bg-[#30d158]' : 'bg-[var(--border-strong)]'
                 }`}
               >
@@ -904,34 +978,73 @@ export default function App() {
             </div>
 
             {/* Staged Rollout Slider */}
-            <div>
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor="rollout-slider"
-                  className="text-[12px] font-medium text-[var(--text-secondary)]"
-                >
-                  Rollout exposure
-                </label>
-                <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--accent)]">
-                  {proposedEnabled ? `${rolloutPercentage}%` : '0%'}
-                </span>
-              </div>
-              <input
-                id="rollout-slider"
-                type="range"
-                min="1"
-                max="100"
-                value={proposedEnabled ? rolloutPercentage : 0}
-                disabled={!proposedEnabled}
-                onChange={(e) => setRolloutPercentage(Number(e.target.value))}
-                className="mac-slider mt-2.5 w-full disabled:opacity-40"
-              />
-              <div className="mt-1.5 flex justify-between text-[11px] tabular-nums text-[var(--text-tertiary)]">
-                <span>1%</span>
-                <span>50%</span>
-                <span>100%</span>
-              </div>
-            </div>
+            {(() => {
+              const displayPct = proposedEnabled ? rolloutPercentage : 0
+              const thumbRatio = proposedEnabled ? (rolloutPercentage - 1) / 99 : 0
+              const restLeftExpr = proposedEnabled
+                ? `calc(${(thumbRatio * 100).toFixed(3)}% + ${(10 - thumbRatio * 20).toFixed(2)}px)`
+                : '0%'
+              const pctToneClass = !proposedEnabled
+                ? 'text-[var(--text-tertiary)]'
+                : rolloutPercentage <= 30
+                  ? 'text-[var(--sem-on-text)]'
+                  : rolloutPercentage <= 60
+                    ? 'text-[var(--sem-hold-text)]'
+                    : rolloutPercentage <= 80
+                      ? 'text-[var(--sem-off-text)]'
+                      : 'text-[var(--sem-critical-text)]'
+
+              return (
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="rollout-slider"
+                      className="text-[12px] font-medium text-[var(--text-secondary)]"
+                    >
+                      Rollout exposure
+                    </label>
+                    <span className={`font-mono text-[13px] font-semibold tabular-nums ${pctToneClass}`}>
+                      {displayPct}%
+                    </span>
+                  </div>
+                  <div className="relative mt-2.5 flex h-5 w-full items-center">
+                    <div
+                      aria-hidden="true"
+                      className={`pointer-events-none relative h-1 w-full overflow-hidden rounded-full ${
+                        proposedEnabled ? 'opacity-100' : 'opacity-40'
+                      }`}
+                      style={{
+                        background:
+                          'linear-gradient(90deg, #30d158 0%, #34c759 27%, #ffd60a 40%, #ff9f0a 58%, #ff453a 68%, #d92525 79%, #a11722 89%, #780e17 100%)',
+                      }}
+                    >
+                      <div
+                        className="absolute inset-y-0 right-0"
+                        style={{
+                          left: restLeftExpr,
+                          background: 'var(--slider-track-rest)',
+                        }}
+                      />
+                    </div>
+                    <input
+                      id="rollout-slider"
+                      type="range"
+                      min="1"
+                      max="100"
+                      value={proposedEnabled ? rolloutPercentage : 1}
+                      disabled={!proposedEnabled}
+                      onChange={(e) => setRolloutPercentage(Number(e.target.value))}
+                      className="mac-slider mac-slider-overlay absolute inset-0 w-full disabled:cursor-not-allowed disabled:opacity-40"
+                    />
+                  </div>
+                  <div className="mt-1.5 flex justify-between text-[11px] tabular-nums text-[var(--text-tertiary)]">
+                    <span>1%</span>
+                    <span>50%</span>
+                    <span>100%</span>
+                  </div>
+                </div>
+              )
+            })()}
           </div>
         ),
       }
@@ -1160,7 +1273,7 @@ export default function App() {
                         className="mac-input min-h-[40px] pl-8 pr-3 font-mono text-[12px] font-medium"
                       >
                         {overview?.features?.map((f) => {
-                          const st = currentEnvStates.find((s) => s.feature === f.id)
+                          const st = findDefaultFeatureState(currentEnvStates, f.id)
                           return (
                             <option key={f.id} value={f.id}>
                               {f.name} ({st?.enabled ? 'ON' : 'OFF'})
@@ -1235,9 +1348,7 @@ export default function App() {
             <DriftView overview={overview} onPlanSync={handlePlanSync} />
           ) : activeTab === 'activity' ? (
             <ActivityView
-              adminPin={adminPin}
-              onChangeAdminPin={setAdminPin}
-              onReverted={() => fetchOverview(true)}
+              onReverted={() => fetchOverview(true, { syncProposed: true })}
               addToast={addToast}
             />
           ) : (
@@ -1259,30 +1370,30 @@ export default function App() {
       </div>
 
       {/* Apple-style Approval Sheet */}
-      <ApplyModal
-        isOpen={isApplyModalOpen}
-        onClose={() => setIsApplyModalOpen(false)}
-        feature={currentFeature}
-        env={currentEnv}
-        proposedChange={proposedChange}
-        applyDisabledReason={applyDisabledReason}
-        proposal={activeProposal}
-        isCreatingProposal={isCreatingProposal}
-        proposalError={proposalError}
-        proposedState={{ enabled: proposedEnabled }}
-        rolloutPercentage={rolloutPercentage}
-        summary={simResults?.summary}
-        aiReview={aiReview}
-        adminPin={adminPin}
-        onChangeAdminPin={setAdminPin}
-        onConfirmApply={handleConfirmApply}
-        onRevertApplied={handleRevertApplied}
-        isApplying={isApplying}
-        isReverting={isReverting}
-        applyResult={applyResult}
-        revertResult={revertResult}
-        diffSummarySlot={diffSummarySlot}
-      />
+      {isApplyModalOpen && (
+        <ApplyModal
+          isOpen={isApplyModalOpen}
+          onClose={() => setIsApplyModalOpen(false)}
+          feature={currentFeature}
+          env={currentEnv}
+          proposedChange={proposedChange}
+          applyDisabledReason={applyDisabledReason}
+          proposal={activeProposal}
+          isCreatingProposal={isCreatingProposal}
+          proposalError={proposalError}
+          proposedState={{ enabled: proposedEnabled }}
+          rolloutPercentage={rolloutPercentage}
+          summary={simResults?.summary}
+          aiReview={aiReview}
+          onConfirmApply={handleConfirmApply}
+          onRevertApplied={handleRevertApplied}
+          isApplying={isApplying}
+          isReverting={isReverting}
+          applyResult={applyResult}
+          revertResult={revertResult}
+          diffSummarySlot={diffSummarySlot}
+        />
+      )}
 
       <CommandPalette
         isOpen={isCmdOpen}
