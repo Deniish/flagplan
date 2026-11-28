@@ -76,7 +76,7 @@ export default function ToggleWarsModal({
               <div className="text-[11px] text-[var(--text-tertiary)]">
                 {isToggleWarsSkin
                   ? 'Toggle Wars pixel switch active'
-                  : 'Standard Apple switch active'}
+                  : 'Default style active'}
               </div>
             </div>
             <button
@@ -84,7 +84,7 @@ export default function ToggleWarsModal({
               onClick={() => onSetToggleWarsSkin(!isToggleWarsSkin)}
               className="min-h-[38px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel-subtle)] px-3 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
-              {isToggleWarsSkin ? 'Use Apple style' : 'Use pixel switch'}
+              {isToggleWarsSkin ? 'Default Style' : 'Toggle Wars Style'}
             </button>
           </div>
 

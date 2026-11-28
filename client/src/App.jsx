@@ -1069,13 +1069,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => setIsCmdOpen(true)}
+            title="Search commands (Ctrl+K or Cmd+K)"
             className="flex min-h-[38px] w-full items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 text-[12px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
           >
             <span className="flex items-center gap-1.5">
               <IconCommand className="h-3.5 w-3.5" />
               Search
             </span>
-            <kbd className="font-mono text-[10px] text-[var(--text-tertiary)]">⌘K</kbd>
+            <kbd className="font-mono text-[10px] text-[var(--text-tertiary)]">Ctrl+K / ⌘K</kbd>
           </button>
           <div className="flex items-center justify-between px-2 text-[var(--text-secondary)]">
             <span>Status</span>
@@ -1186,12 +1187,12 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setIsCmdOpen(true)}
-                    title="Command palette (Cmd+K)"
+                    title="Command palette (Ctrl+K / Cmd+K)"
                     aria-label="Open command palette"
                     className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     <IconSearch className="h-3.5 w-3.5" />
-                    <kbd className="font-mono text-[11px]">⌘K</kbd>
+                    <kbd className="font-mono text-[11px]">Ctrl+K / ⌘K</kbd>
                   </button>
 
                   <button
