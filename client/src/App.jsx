@@ -722,7 +722,7 @@ export default function App() {
         ? 'text-[var(--sem-hold-text)]'
         : 'text-[var(--sem-on-text)]'
 
-  const renderPlanPanelMeta = (panelId) => {
+  const renderPlanPanelMeta = (panelId, opts = {}) => {
     if (panelId === 'ai-chat') {
       return {
         title: 'AI rollout planner',
@@ -733,68 +733,70 @@ export default function App() {
           </span>
         ),
         content: (
-          <div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                handleExecuteAgentPrompt()
-              }}
-              className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
-            >
-              <div className="relative flex-1">
-                <IconTerminal className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-tertiary)]" />
-                <input
-                  type="text"
-                  maxLength={500}
-                  value={agentPrompt}
-                  onChange={(e) => setAgentPrompt(e.target.value)}
-                  placeholder="Ask FlagPlan to plan a rollout (e.g. Roll out new_checkout to 30% of paying customers)…"
-                  aria-label="Natural language rollout prompt"
-                  className="mac-input min-h-[44px] w-full pl-10 pr-3.5 text-[14px]"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={isAgentThinking || !agentPrompt.trim()}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-45"
+          <div className="flex h-full min-h-0 flex-1 flex-col justify-between gap-3">
+            <div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  handleExecuteAgentPrompt()
+                }}
+                className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
               >
-                {isAgentThinking ? (
-                  <>
-                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                    Planning…
-                  </>
-                ) : (
-                  <>
-                    <span>Draft plan</span>
-                    <IconArrowRight className="h-4 w-4" />
-                  </>
-                )}
-              </button>
-            </form>
-
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12px]">
-              <span className="mr-1 text-[var(--text-tertiary)]">Presets:</span>
-              {[
-                'Roll out new_checkout to 30% of paying customers',
-                'Enable ai_recommendations for beta testers',
-                'Canary test: 15% rollout of fast_search',
-              ].map((sample) => (
+                <div className="relative min-w-0 flex-1">
+                  <IconTerminal className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-tertiary)]" />
+                  <input
+                    type="text"
+                    maxLength={500}
+                    value={agentPrompt}
+                    onChange={(e) => setAgentPrompt(e.target.value)}
+                    placeholder="Ask FlagPlan to plan a rollout (e.g. Roll out new_checkout to 30% of paying customers)…"
+                    aria-label="Natural language rollout prompt"
+                    className="mac-input min-h-[44px] w-full pl-10 pr-3.5 text-[14px]"
+                  />
+                </div>
                 <button
-                  key={sample}
-                  type="button"
-                  onClick={() => {
-                    setAgentPrompt(sample)
-                    handleExecuteAgentPrompt(sample)
-                  }}
-                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] px-2.5 py-1 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                  type="submit"
+                  disabled={isAgentThinking || !agentPrompt.trim()}
+                  className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-45"
                 >
-                  {sample}
+                  {isAgentThinking ? (
+                    <>
+                      <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                      Planning…
+                    </>
+                  ) : (
+                    <>
+                      <span>Draft plan</span>
+                      <IconArrowRight className="h-4 w-4" />
+                    </>
+                  )}
                 </button>
-              ))}
+              </form>
+
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12px]">
+                <span className="mr-1 text-[var(--text-tertiary)]">Presets:</span>
+                {[
+                  'Roll out new_checkout to 30% of paying customers',
+                  'Enable ai_recommendations for beta testers',
+                  'Canary test: 15% rollout of fast_search',
+                ].map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => {
+                      setAgentPrompt(sample)
+                      handleExecuteAgentPrompt(sample)
+                    }}
+                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] px-2.5 py-1 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {agentReasoning && (
-              <div className="mt-3 rounded-xl bg-[var(--bg-panel-subtle)] p-3.5 text-[13px]">
+              <div className="rounded-xl bg-[var(--bg-panel-subtle)] p-3.5 text-[13px]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--text-primary)]">Agent proposal</span>
                   <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
@@ -817,6 +819,7 @@ export default function App() {
         content: (
           <DotMatrix
             embedded
+            hasCustomHeight={Boolean(opts.hasCustomHeight)}
             theme={theme}
             dots={simResults?.dots || []}
             summary={simResults?.summary}
@@ -850,7 +853,7 @@ export default function App() {
             <Skeleton className="h-8 w-full rounded-xl" />
           </div>
         ) : (
-          <div className="space-y-4 text-[13px]">
+          <div className="flex h-full min-h-0 flex-1 flex-col justify-between gap-4 text-[13px]">
             {/* macOS Switch Row */}
             <div className="flex min-h-[44px] items-center justify-between">
               <div>

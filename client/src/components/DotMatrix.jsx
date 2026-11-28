@@ -1,32 +1,39 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { Skeleton } from './Skeleton'
 import { IconArrowRight } from './Icons'
 
 const COLS = 40
 const ROWS = 30
-const DOT_RADIUS = 5.0
-const SPACING = 18
-const PADDING = 16
+const BASE_WIDTH = (COLS - 1) * 18 + 32
+const BASE_HEIGHT = (ROWS - 1) * 18 + 32
 
 const COLOR_ON = [48, 209, 88] // #30d158
 const COLOR_OFF = [255, 69, 58] // #ff453a
 const COLOR_ACCENT = [10, 132, 255] // #0a84ff
-const COLOR_NEUTRAL_LIGHT = [186, 190, 200] // soft visible slate in light mode
-const COLOR_NEUTRAL_DARK = [72, 72, 74] // #48484a
+const COLOR_NEUTRAL_LIGHT = [186, 190, 200]
+const COLOR_NEUTRAL_DARK = [72, 72, 74]
 
 function getTargetRgb(dot, isDark) {
   if (dot.status === 'turned_on') return COLOR_ON
   if (dot.status === 'turned_off') return COLOR_OFF
-  if (dot.status === 'value_changed') return [255, 159, 10] // #ff9f0a
+  if (dot.status === 'value_changed') return [255, 159, 10]
   if (dot.current) return COLOR_ACCENT
   return isDark ? COLOR_NEUTRAL_DARK : COLOR_NEUTRAL_LIGHT
 }
 
+function getGridGeometry(width, height) {
+  const w = Math.max(240, width)
+  const h = Math.max(180, height)
+  const pad = Math.max(10, Math.min(20, Math.round(Math.min(w, h) * 0.03)))
+  const stepX = (w - pad * 2) / (COLS - 1)
+  const stepY = (h - pad * 2) / (ROWS - 1)
+  const baseRadius = Math.max(2.2, Math.min(8.5, Math.min(stepX, stepY) * 0.3))
+  return { w, h, pad, stepX, stepY, baseRadius }
+}
+
 /**
- * Interactive Apple-style Population Matrix rendering 1,200 simulated identities.
- * - Health-style large tabular summary numbers at the top
- * - Smooth 220ms color transitions as rollout sliders move
- * - Exact viewport-fixed cursor tooltip & tactile circle focus ring
+ * Interactive Population Matrix rendering 1,200 simulated identities.
+ * Dynamically adapts its dot spacing and radius to container width and resized panel height.
  */
 export default function DotMatrix({
   dots = [],
@@ -35,15 +42,41 @@ export default function DotMatrix({
   onSelectUser,
   theme,
   embedded = false,
+  hasCustomHeight = false,
 }) {
+  const boxRef = useRef(null)
   const canvasRef = useRef(null)
   const currentColorsRef = useRef([])
+  const lastTargetSigRef = useRef('')
   const animRef = useRef(null)
   const [hoveredIndex, setHoveredIndex] = useState(null)
   const [cursorPos, setCursorPos] = useState({ x: 0, y: 0 })
+  const [boxSize, setBoxSize] = useState({ width: BASE_WIDTH, height: BASE_HEIGHT })
 
-  const logicalWidth = (COLS - 1) * SPACING + PADDING * 2
-  const logicalHeight = (ROWS - 1) * SPACING + PADDING * 2
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+
+    const update = () => {
+      const rect = el.getBoundingClientRect()
+      if (rect.width > 40 && rect.height > 40) {
+        setBoxSize({
+          width: Math.floor(rect.width - 16),
+          height: Math.floor(rect.height - 16),
+        })
+      }
+    }
+
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [hasCustomHeight])
+
+  const targetW = Math.max(240, boxSize.width || BASE_WIDTH)
+  const naturalH = Math.max(190, Math.round(targetW * (BASE_HEIGHT / BASE_WIDTH)))
+  const targetH = hasCustomHeight ? Math.max(190, boxSize.height || naturalH) : naturalH
+  const geom = useMemo(() => getGridGeometry(targetW, targetH), [targetW, targetH])
 
   const isDarkMode = useCallback(() => {
     if (theme === 'dark' || theme === 'light') return theme === 'dark'
@@ -63,34 +96,37 @@ export default function DotMatrix({
       if (!canvas) return
       const ctx = canvas.getContext('2d')
       const dpr = window.devicePixelRatio || 1
+      const { w, h, pad, stepX, stepY, baseRadius } = geom
 
-      if (canvas.width !== logicalWidth * dpr || canvas.height !== logicalHeight * dpr) {
-        canvas.width = logicalWidth * dpr
-        canvas.height = logicalHeight * dpr
+      const pxW = Math.round(w * dpr)
+      const pxH = Math.round(h * dpr)
+      if (canvas.width !== pxW || canvas.height !== pxH) {
+        canvas.width = pxW
+        canvas.height = pxH
       }
 
       ctx.save()
       ctx.scale(dpr, dpr)
-      ctx.clearRect(0, 0, logicalWidth, logicalHeight)
+      ctx.clearRect(0, 0, w, h)
 
       for (let i = 0; i < dots.length && i < COLS * ROWS; i++) {
         const dot = dots[i]
         const col = i % COLS
         const row = Math.floor(i / COLS)
-        const x = PADDING + col * SPACING
-        const y = PADDING + row * SPACING
+        const x = pad + col * stepX
+        const y = pad + row * stepY
         const isHovered = i === hoverIdx
         const rgb = colors[i] || getTargetRgb(dot, isDark)
         const fill = `rgb(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])})`
 
         if (isHovered) {
           ctx.beginPath()
-          ctx.arc(x, y, 9.2, 0, Math.PI * 2)
+          ctx.arc(x, y, baseRadius * 1.85, 0, Math.PI * 2)
           ctx.fillStyle = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)'
           ctx.fill()
 
           ctx.beginPath()
-          ctx.arc(x, y, 7.4, 0, Math.PI * 2)
+          ctx.arc(x, y, baseRadius * 1.48, 0, Math.PI * 2)
           ctx.fillStyle = isDark ? '#2c2c2e' : '#f2f3f6'
           ctx.fill()
           ctx.lineWidth = 1.5
@@ -98,11 +134,11 @@ export default function DotMatrix({
           ctx.stroke()
 
           ctx.beginPath()
-          ctx.arc(x, y, 5.4, 0, Math.PI * 2)
+          ctx.arc(x, y, baseRadius * 1.08, 0, Math.PI * 2)
           ctx.fillStyle = fill
           ctx.fill()
         } else {
-          const radius = dot.status === 'unchanged' ? DOT_RADIUS - 0.4 : DOT_RADIUS + 0.3
+          const radius = dot.status === 'unchanged' ? baseRadius * 0.92 : baseRadius * 1.05
           ctx.beginPath()
           ctx.arc(x, y, radius, 0, Math.PI * 2)
           ctx.fillStyle = fill
@@ -112,7 +148,7 @@ export default function DotMatrix({
 
       ctx.restore()
     },
-    [dots, logicalWidth, logicalHeight],
+    [dots, geom],
   )
 
   useEffect(() => {
@@ -120,14 +156,23 @@ export default function DotMatrix({
 
     const isDark = isDarkMode()
     const targetColors = dots.map((d) => getTargetRgb(d, isDark))
+    const targetSig = `${isDark ? 'd' : 'l'}:${dots
+      .map((d) => (d.status === 'unchanged' ? (d.current ? '1' : '0') : d.status[0]))
+      .join('')}`
+
+    const colorsChanged = lastTargetSigRef.current !== targetSig
+    lastTargetSigRef.current = targetSig
+
     const reduceMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
     if (
       reduceMotion ||
+      !colorsChanged ||
       currentColorsRef.current.length !== targetColors.length
     ) {
+      if (animRef.current) cancelAnimationFrame(animRef.current)
       currentColorsRef.current = targetColors
       renderFrame(targetColors, hoveredIndex, isDark)
       return
@@ -142,7 +187,6 @@ export default function DotMatrix({
     const tick = (now) => {
       const elapsed = now - startTime
       const rawT = Math.min(1, elapsed / duration)
-      // ease-out cubic
       const t = 1 - Math.pow(1 - rawT, 3)
 
       const frameColors = targetColors.map((target, idx) => {
@@ -173,18 +217,17 @@ export default function DotMatrix({
     if (!canvas || isLoading || dots.length === 0) return
 
     const rect = canvas.getBoundingClientRect()
-    const scaleX = logicalWidth / rect.width
-    const scaleY = logicalHeight / rect.height
-    const cx = (e.clientX - rect.left) * scaleX
-    const cy = (e.clientY - rect.top) * scaleY
+    const { w, h, pad, stepX, stepY } = geom
+    const cx = (e.clientX - rect.left) * (w / rect.width)
+    const cy = (e.clientY - rect.top) * (h / rect.height)
 
-    const col = Math.round((cx - PADDING) / SPACING)
-    const row = Math.round((cy - PADDING) / SPACING)
+    const col = Math.round((cx - pad) / stepX)
+    const row = Math.round((cy - pad) / stepY)
 
     if (col >= 0 && col < COLS && row >= 0 && row < ROWS) {
-      const dotX = PADDING + col * SPACING
-      const dotY = PADDING + row * SPACING
-      if (Math.hypot(cx - dotX, cy - dotY) <= SPACING * 0.48) {
+      const dotX = pad + col * stepX
+      const dotY = pad + row * stepY
+      if (Math.abs(cx - dotX) <= stepX * 0.48 && Math.abs(cy - dotY) <= stepY * 0.48) {
         const index = row * COLS + col
         if (index >= 0 && index < dots.length) {
           setHoveredIndex(index)
@@ -228,9 +271,12 @@ export default function DotMatrix({
   const unchangedCount = summary?.unchangedCount ?? dots.filter((d) => d.status === 'unchanged').length
 
   return (
-    <div className={embedded ? '' : 'mac-panel p-5'} aria-live="polite">
-      {/* Apple Health-style Large Tabular Summary Strip */}
-      <div className="mb-5 grid grid-cols-2 gap-4 border-b border-[var(--border-hairline)] pb-4 sm:grid-cols-4">
+    <div
+      className={embedded ? 'flex h-full min-h-0 flex-1 flex-col' : 'mac-panel p-5'}
+      aria-live="polite"
+    >
+      {/* Tabular Summary Strip */}
+      <div className="mb-4 grid shrink-0 grid-cols-2 gap-4 border-b border-[var(--border-hairline)] pb-3.5 sm:grid-cols-4">
         <div>
           <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
             <span className="h-2 w-2 rounded-full bg-[#30d158]" />
@@ -298,32 +344,37 @@ export default function DotMatrix({
         </div>
       </div>
 
-      {/* Canvas Container */}
-      <div className="flex justify-center overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)]/50 p-2">
-        {isLoading ? (
-          <div
-            className="w-full"
-            style={{ maxWidth: `${logicalWidth}px`, aspectRatio: `${logicalWidth} / ${logicalHeight}` }}
-          >
-            <Skeleton className="h-full w-full rounded-lg opacity-75" />
-          </div>
-        ) : (
-          <canvas
-            ref={canvasRef}
-            onMouseMove={handleMouseMove}
-            onMouseLeave={handleMouseLeave}
-            onClick={handleClick}
-            style={{
-              width: '100%',
-              maxWidth: `${logicalWidth}px`,
-              aspectRatio: `${logicalWidth} / ${logicalHeight}`,
-            }}
-            className={hoveredDot ? 'cursor-pointer' : 'cursor-default'}
-          />
-        )}
+      {/* Responsive Dynamic Canvas Container */}
+      <div
+        ref={boxRef}
+        className={`w-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)]/50 ${
+          hasCustomHeight
+            ? 'relative min-h-[190px] flex-1'
+            : 'flex min-h-[190px] items-center justify-center p-2'
+        }`}
+      >
+        <div className={hasCustomHeight ? 'absolute inset-2 flex items-center justify-center' : 'flex items-center justify-center'}>
+          {isLoading ? (
+            <div
+              className="w-full"
+              style={{ width: `${geom.w}px`, height: `${geom.h}px`, maxWidth: '100%' }}
+            >
+              <Skeleton className="h-full w-full rounded-lg opacity-75" />
+            </div>
+          ) : (
+            <canvas
+              ref={canvasRef}
+              onMouseMove={handleMouseMove}
+              onMouseLeave={handleMouseLeave}
+              onClick={handleClick}
+              style={{ width: `${geom.w}px`, height: `${geom.h}px` }}
+              className={hoveredDot ? 'cursor-pointer' : 'cursor-default'}
+            />
+          )}
+        </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-tertiary)]">
+      <div className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-tertiary)]">
         <span>Hover any identity to inspect traits, or click to trace.</span>
         <span>
           Percentage rules use FlagPlan&apos;s own MD5 hashing and may differ from Flagsmith&apos;s buckets.

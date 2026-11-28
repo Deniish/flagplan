@@ -48,7 +48,11 @@ export default function AiReviewCard({
       : 'bg-[var(--sem-on)]'
 
   return (
-    <div className={embedded ? '' : 'mac-panel p-4'}>
+    <div
+      className={
+        embedded ? 'flex h-full min-h-0 flex-1 flex-col justify-between gap-4' : 'mac-panel p-4'
+      }
+    >
       {!embedded && (
         <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
           <div>
@@ -181,7 +185,7 @@ export default function AiReviewCard({
       )}
 
       {/* Safe Mode Guardrail & Primary Actions */}
-      <div className="mt-4 space-y-2.5 border-t border-[var(--border-hairline)] pt-3.5">
+      <div className="mt-auto space-y-2.5 border-t border-[var(--border-hairline)] pt-3.5">
         <div className="flex items-start gap-2 text-[12px] text-[var(--text-secondary)]">
           <IconShield className="mt-0.5 h-4 w-4 shrink-0 text-[var(--sem-hold)]" />
           <span>

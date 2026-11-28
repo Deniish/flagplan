@@ -163,8 +163,8 @@ export default function FlagTraceView({
           </span>
         ),
         content: (
-          <div>
-            <div className="relative">
+          <div className="flex h-full min-h-0 flex-1 flex-col">
+            <div className="relative shrink-0">
               <IconSearch className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-tertiary)]" />
               <input
                 id="trace-search"
@@ -177,7 +177,7 @@ export default function FlagTraceView({
               />
             </div>
 
-            <div className="mt-3 max-h-[480px] space-y-1 overflow-y-auto pr-1">
+            <div className="mt-3 min-h-[180px] flex-1 space-y-1 overflow-y-auto pr-1">
               {isIdentitiesLoading ? (
                 [1, 2, 3, 4, 5, 6].map((i) => (
                   <div key={i} className="rounded-xl p-2.5">
@@ -273,7 +273,7 @@ export default function FlagTraceView({
               </div>
             </div>
           ) : (
-            <>
+            <div className="flex h-full min-h-0 flex-1 flex-col justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]">
                   <IconUser className="h-5 w-5" />
@@ -288,7 +288,7 @@ export default function FlagTraceView({
                 </div>
               </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-[var(--bg-panel-subtle)] p-3.5 text-[13px] sm:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3 rounded-xl bg-[var(--bg-panel-subtle)] p-3.5 text-[13px] sm:grid-cols-4">
                 <div>
                   <span className="text-[11px] text-[var(--text-tertiary)]">Region</span>
                   <div className="mt-0.5 font-semibold uppercase text-[var(--text-primary)]">
@@ -314,7 +314,7 @@ export default function FlagTraceView({
                   </div>
                 </div>
               </div>
-            </>
+            </div>
           ),
       }
     }
@@ -346,7 +346,7 @@ export default function FlagTraceView({
               </div>
             </div>
           ) : (
-            <>
+            <div className="flex h-full min-h-0 flex-1 flex-col justify-between gap-3">
               <div className="flex items-start gap-2.5">
                 <IconActivity className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />
                 <p className="text-[13px] leading-relaxed text-[var(--text-primary)]">
@@ -356,7 +356,7 @@ export default function FlagTraceView({
               </div>
 
               {aiDiagnosis?.ruleChain && aiDiagnosis.ruleChain.length > 0 && (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
                   <span className="text-[var(--text-tertiary)]">Chain:</span>
                   {aiDiagnosis.ruleChain.map((step, idx) => (
                     <span
@@ -368,7 +368,7 @@ export default function FlagTraceView({
                   ))}
                 </div>
               )}
-            </>
+            </div>
           ),
       }
     }
@@ -384,7 +384,7 @@ export default function FlagTraceView({
           </div>
         ),
         content: (
-          <div className="overflow-x-auto text-[13px]">
+          <div className="flex min-h-0 flex-1 overflow-auto text-[13px]">
             <table className="w-full text-left">
               <thead>
                 <tr className="border-b border-[var(--border-hairline)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">

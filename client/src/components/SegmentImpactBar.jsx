@@ -6,7 +6,13 @@ export default function SegmentImpactBar({
   embedded = false,
 }) {
   const body = (
-    <div className={embedded ? 'space-y-3.5' : 'mt-3.5 space-y-3.5'}>
+    <div
+      className={
+        embedded
+          ? 'flex h-full min-h-0 flex-1 flex-col justify-between gap-3.5'
+          : 'mt-3.5 space-y-3.5'
+      }
+    >
         {isLoading || segmentImpact.length === 0 ? (
           [1, 2, 3, 4].map((row) => (
             <div key={row} className="space-y-1.5">
