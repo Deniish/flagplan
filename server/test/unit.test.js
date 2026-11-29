@@ -18,6 +18,7 @@ import {
 import { buildRolloutSegmentName, buildRolloutSegmentRules } from '../src/flagsmith.js'
 import {
   resolveLiveFlagStatus,
+  resolveConfigurationFromLive,
   getOverridesSignature,
   extractSegmentPercentage,
 } from '../../client/src/utils/flagStatus.js'
@@ -313,5 +314,29 @@ describe('flagStatus.js ON / OFF / PARTIAL resolver', () => {
       segmentOverrides: [{ enabled: false, segment: { id: 401, name: 'paying_customers', rules: [] } }],
     })
     assert.equal(partialExcept.status, 'PARTIAL')
+
+    const cfg = resolveConfigurationFromLive({
+      featureName: 'new_checkout',
+      envState: { enabled: false },
+      segmentOverrides: partialPct ? [
+        {
+          enabled: true,
+          segment: {
+            id: 901,
+            name: 'flagplan_new_checkout_paying_customers_pct',
+            rules: buildRolloutSegmentRules({ targetSegment: null, rolloutPercentage: 30 }),
+          },
+        },
+      ] : [],
+      segments: [
+        { id: 401, name: 'paying_customers' },
+        { id: 901, name: 'flagplan_new_checkout_paying_customers_pct' },
+      ],
+    })
+    assert.deepEqual(cfg, {
+      proposedEnabled: true,
+      activeSegmentId: '401',
+      rolloutPercentage: 30,
+    })
   })
 })

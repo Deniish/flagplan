@@ -706,6 +706,25 @@ describe('FlagPlan API integration (offline mock Flagsmith)', () => {
     assert.equal(traceIncluded.selectedTrace.enabled, true)
     assert.equal(traceIncluded.selectedTrace.partialRollout.matched, true)
 
+    // Re-simulating the live 30% paying_customers rollout shows 0 turnedOn/Off and all ~30% as Already On
+    const reSim = await (
+      await fetch(`${baseUrl}/api/simulate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          envApiKey: 'env_prod_key',
+          featureId: 301,
+          proposedEnabled: true,
+          segmentId: 401,
+          rolloutPercentage: 30,
+        }),
+      })
+    ).json()
+    assert.equal(reSim.summary.turnedOnCount, 0)
+    assert.equal(reSim.summary.turnedOffCount, 0)
+    const alreadyOnCount = reSim.dots.filter((d) => d.current && d.proposed && d.status === 'unchanged').length
+    assert.ok(alreadyOnCount > 90 && alreadyOnCount < 140)
+
     // Verify revert deletes override & newly created rollout segment
     const pctRevert = await fetch(`${baseUrl}/api/proposals/${pctProp.id}/revert`, {
       method: 'POST',

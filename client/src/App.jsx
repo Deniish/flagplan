@@ -32,6 +32,8 @@ import {
   IconExternalLink,
 } from './components/Icons'
 import {
+  isFlagPlanRolloutSegmentName,
+  resolveConfigurationFromLive,
   resolveLiveFlagStatus,
   getOverridesSignature,
   getLiveStatusBadgeClass,
@@ -272,6 +274,27 @@ export default function App() {
     )
   }, [])
 
+  const applyLiveConfigToControls = useCallback(
+    (snapshot, envApiKey, featureId) => {
+      if (!snapshot || !envApiKey || !featureId) return null
+      const states = snapshot.envFeatureStates?.[envApiKey] || []
+      const liveState = findDefaultFeatureState(states, Number(featureId))
+      const feat = snapshot.features?.find((f) => f.id === Number(featureId))
+      const overrides = snapshot.envSegmentOverrides?.[envApiKey]?.[Number(featureId)] || []
+      const cfg = resolveConfigurationFromLive({
+        featureName: feat?.name || '',
+        envState: liveState,
+        segmentOverrides: overrides,
+        segments: snapshot.segments || [],
+      })
+      setProposedEnabled(cfg.proposedEnabled)
+      setActiveSegmentOverride(cfg.activeSegmentId)
+      setRolloutPercentage(cfg.rolloutPercentage)
+      return { cfg, feat, liveState, overrides }
+    },
+    [findDefaultFeatureState],
+  )
+
   const fetchOverview = useCallback(
     async (forceRefresh = false, { syncProposed = false } = {}) => {
       try {
@@ -299,9 +322,7 @@ export default function App() {
 
         if (!didInitProposedRef.current || syncProposed) {
           didInitProposedRef.current = true
-          const states = data.envFeatureStates?.[resolvedEnvKey] || []
-          const liveState = findDefaultFeatureState(states, Number(resolvedFeatureId))
-          setProposedEnabled(Boolean(liveState?.enabled))
+          applyLiveConfigToControls(data, resolvedEnvKey, resolvedFeatureId)
         }
 
         setError(null)
@@ -328,7 +349,7 @@ export default function App() {
         setIsRefreshing(false)
       }
     },
-    [addToast, findDefaultFeatureState],
+    [addToast, applyLiveConfigToControls],
   )
 
   const navigateTo = useCallback((nextPath) => {
@@ -563,12 +584,16 @@ export default function App() {
     if (targetEnv && overview) {
       const states = overview.envFeatureStates?.[targetEnv.api_key] || []
       const onCount = states.filter((s) => s.enabled && !s.feature_segment).length
-      const featState = currentFeature ? findDefaultFeatureState(states, currentFeature.id) : null
-      setProposedEnabled(Boolean(featState?.enabled))
+      const applied = currentFeature
+        ? applyLiveConfigToControls(overview, targetEnv.api_key, currentFeature.id)
+        : null
+      const liveInfo = applied
+        ? resolveLiveFlagStatus({ envState: applied.liveState, segmentOverrides: applied.overrides })
+        : null
 
       addToast({
         title: `Switched to ${targetEnv.name}`,
-        description: `${onCount} of ${overview.features?.length || 0} flags enabled. "${currentFeature?.name || 'Flag'}" is ${featState?.enabled ? 'enabled' : 'disabled'}.`,
+        description: `${onCount} of ${overview.features?.length || 0} flags enabled. "${currentFeature?.name || 'Flag'}" is ${liveInfo?.shortLabel || 'OFF'}.`,
         type: 'info',
       })
     }
@@ -578,13 +603,14 @@ export default function App() {
     selectedFeatureIdRef.current = newFeatureId
     setSelectedFeatureId(newFeatureId)
     const feat = overview?.features?.find((f) => f.id === Number(newFeatureId))
-    if (feat && currentEnv) {
-      const state = findDefaultFeatureState(currentEnvStates, feat.id)
-      const isOn = Boolean(state?.enabled)
-      setProposedEnabled(isOn)
+    if (feat && currentEnv && overview) {
+      const applied = applyLiveConfigToControls(overview, currentEnv.api_key, feat.id)
+      const liveInfo = applied
+        ? resolveLiveFlagStatus({ envState: applied.liveState, segmentOverrides: applied.overrides })
+        : null
       addToast({
         title: `Selected ${feat.name}`,
-        description: `Currently ${isOn ? 'enabled' : 'disabled'} in ${currentEnv.name}.`,
+        description: `Currently ${liveInfo?.shortLabel || 'OFF'} in ${currentEnv.name}.`,
         type: 'info',
       })
     }
@@ -741,7 +767,7 @@ export default function App() {
           description: `Flag updated to ${data.proposal?.change?.enabled ? 'enabled' : 'disabled'} in ${currentEnv.name}.`,
           type: 'success',
         })
-        await fetchOverview(true)
+        await fetchOverview(true, { syncProposed: true })
       } else {
         addToast({
           title: 'Approval rejected',
@@ -968,24 +994,22 @@ export default function App() {
       <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] p-3">
         <div className="text-[11px] font-medium text-[var(--text-tertiary)]">Before (live)</div>
         <div className="mt-1 text-[14px] font-semibold text-[var(--text-primary)]">
-          {targetSegmentObj
-            ? liveSegmentOverride
-              ? liveSegmentOverride.enabled
-                ? 'Enabled'
-                : 'Disabled'
+          {targetSegmentObj && liveSegmentOverride
+            ? liveSegmentOverride.enabled
+              ? 'Enabled'
+              : 'Disabled'
+            : currentFlagLiveStatus.status === 'PARTIAL'
+              ? currentFlagLiveStatus.shortLabel
               : currentFeatureState?.enabled
                 ? 'Enabled'
-                : 'Disabled'
-            : currentFeatureState?.enabled
-              ? 'Enabled'
-              : 'Disabled'}
+                : 'Disabled'}
         </div>
         <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-          {targetSegmentObj
-            ? liveSegmentOverride
-              ? `${targetSegmentObj.name} override`
-              : `Inherits ${currentEnv?.name} default`
-            : `${currentEnv?.name} default`}
+          {targetSegmentObj && liveSegmentOverride
+            ? `${targetSegmentObj.name} override`
+            : currentFlagLiveStatus.status === 'PARTIAL'
+              ? currentFlagLiveStatus.detail
+              : `${currentEnv?.name} default`}
         </div>
       </div>
       <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-selected)] p-3">
@@ -1204,11 +1228,13 @@ export default function App() {
                 className="mac-input mt-1.5 min-h-[44px] w-full px-3 text-[13px]"
               >
                 <option value="">All users (Environment default)</option>
-                {overview?.segments?.map((seg) => (
-                  <option key={seg.id} value={seg.id}>
-                    {seg.name}
-                  </option>
-                ))}
+                {overview?.segments
+                  ?.filter((seg) => !isFlagPlanRolloutSegmentName(seg.name))
+                  .map((seg) => (
+                    <option key={seg.id} value={seg.id}>
+                      {seg.name}
+                    </option>
+                  ))}
               </select>
             </div>
 

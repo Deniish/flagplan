@@ -1,7 +1,19 @@
 /**
  * Shared 3-state live flag status resolver ('ON' | 'OFF' | 'PARTIAL')
- * across FlagPlan Plan view, Environment Drift, and toolbar badges.
+ * across FlagPlan Plan view, Configuration sync, Environment Drift, and toolbar badges.
  */
+
+export function isFlagPlanRolloutSegmentName(name) {
+  const s = String(name || '')
+  return s.startsWith('flagplan_') && s.endsWith('_pct')
+}
+
+function safeSlug(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+}
 
 export function extractSegmentPercentage(segment) {
   const rules = Array.isArray(segment?.rules) ? segment.rules : []
@@ -20,6 +32,54 @@ export function extractSegmentPercentage(segment) {
     }
   }
   return null
+}
+
+/**
+ * Derives Configuration panel controls (Proposed state switch, Target segment, Rollout exposure)
+ * from a flag's live Flagsmith environment default + segment overrides.
+ */
+export function resolveConfigurationFromLive({
+  featureName = '',
+  envState,
+  segmentOverrides = [],
+  segments = [],
+}) {
+  const defaultEnabled = Boolean(envState?.enabled)
+  const overrides = Array.isArray(segmentOverrides) ? segmentOverrides : []
+  const differing = overrides.filter((o) => Boolean(o?.enabled) !== defaultEnabled)
+
+  if (differing.length > 0) {
+    const active = differing.find((o) => isFlagPlanRolloutSegmentName(o?.segment?.name)) || differing[0]
+    const segName = active?.segment?.name || ''
+    const pct = extractSegmentPercentage(active?.segment)
+
+    if (isFlagPlanRolloutSegmentName(segName) && pct != null) {
+      const featSlug = safeSlug(featureName)
+      const userSegments = (Array.isArray(segments) ? segments : []).filter(
+        (s) => !isFlagPlanRolloutSegmentName(s?.name),
+      )
+      const matchedTarget = userSegments.find(
+        (s) => `flagplan_${featSlug}_${safeSlug(s.name)}_pct` === segName,
+      )
+      return {
+        proposedEnabled: Boolean(active.enabled),
+        activeSegmentId: matchedTarget ? String(matchedTarget.id) : '',
+        rolloutPercentage: Math.max(1, Math.min(100, pct)),
+      }
+    }
+
+    return {
+      proposedEnabled: Boolean(active.enabled),
+      activeSegmentId: active?.segment?.id != null ? String(active.segment.id) : '',
+      rolloutPercentage: pct != null ? Math.max(1, Math.min(100, pct)) : 100,
+    }
+  }
+
+  return {
+    proposedEnabled: defaultEnabled,
+    activeSegmentId: '',
+    rolloutPercentage: 100,
+  }
 }
 
 export function resolveLiveFlagStatus({ envState, segmentOverrides = [] }) {
@@ -54,7 +114,7 @@ export function resolveLiveFlagStatus({ envState, segmentOverrides = [] }) {
     status: defaultEnabled ? 'ON' : 'OFF',
     label: defaultEnabled ? 'ON' : 'OFF',
     shortLabel: defaultEnabled ? 'ON' : 'OFF',
-    detail: defaultEnabled ? 'All users' : 'All users',
+    detail: 'All users',
     defaultEnabled,
     percentage: defaultEnabled ? 100 : 0,
   }
