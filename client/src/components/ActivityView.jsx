@@ -1,6 +1,24 @@
 import { useEffect, useState, useCallback } from 'react'
 import { IconActivity, IconRefresh, IconLock } from './Icons'
 import { Skeleton } from './Skeleton'
+import { getLiveStatusBadgeClass } from '../utils/flagStatus'
+
+function inferEventStatusBadge(ev) {
+  if (ev.statusBadge === 'ON' || ev.statusBadge === 'OFF' || ev.statusBadge === 'PARTIAL') {
+    return ev.statusBadge
+  }
+  const s = String(ev.summary || '').toUpperCase()
+  if (s.includes('PARTIAL') || s.includes('STAGED ROLLOUT') || s.includes('SEGMENT OVERRIDE')) {
+    return 'PARTIAL'
+  }
+  if (s.includes('DISABLED') || s.includes('DISABLE') || s.includes('OFF')) {
+    return 'OFF'
+  }
+  if (s.includes('ENABLED') || s.includes('ENABLE') || s.includes(' ON ')) {
+    return 'ON'
+  }
+  return null
+}
 
 export default function ActivityView({ onReverted, addToast }) {
   const [events, setEvents] = useState([])
@@ -137,48 +155,60 @@ export default function ActivityView({ onReverted, addToast }) {
           </div>
         ) : (
           <div className="divide-y divide-[var(--border-hairline)]">
-            {events.map((ev) => (
-              <div
-                key={ev.id}
-                className="flex flex-col justify-between gap-3 py-3.5 sm:flex-row sm:items-center"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${badgeStyle(ev.eventType)}`}
-                    >
-                      {ev.eventType}
-                    </span>
-                    <span className="font-mono text-[13px] font-semibold text-[var(--text-primary)]">
-                      {ev.featureName}
-                    </span>
-                    <span className="text-[12px] text-[var(--text-tertiary)]">
-                      in {ev.envName}
-                    </span>
+            {events.map((ev) => {
+              const statusBadge = inferEventStatusBadge(ev)
+              return (
+                <div
+                  key={ev.id}
+                  className="flex flex-col justify-between gap-3 py-3.5 sm:flex-row sm:items-center"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${badgeStyle(ev.eventType)}`}
+                      >
+                        {ev.eventType}
+                      </span>
+                      <span className="font-mono text-[13px] font-semibold text-[var(--text-primary)]">
+                        {ev.featureName}
+                      </span>
+                      {statusBadge && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide ${getLiveStatusBadgeClass(
+                            statusBadge,
+                          )}`}
+                        >
+                          {statusBadge}
+                        </span>
+                      )}
+                      <span className="text-[12px] text-[var(--text-tertiary)]">
+                        in {ev.envName}
+                      </span>
+                    </div>
+                    <p className="text-[13px] text-[var(--text-secondary)]">{ev.summary}</p>
+                    <div className="font-mono text-[11px] text-[var(--text-tertiary)]">
+                      {ev.timestamp} &bull; Proposal {ev.proposalId?.slice(0, 12)}
+                    </div>
                   </div>
-                  <p className="text-[13px] text-[var(--text-secondary)]">{ev.summary}</p>
-                  <div className="font-mono text-[11px] text-[var(--text-tertiary)]">
-                    {ev.timestamp} &bull; Proposal {ev.proposalId?.slice(0, 12)}
-                  </div>
-                </div>
 
-                {ev.eventType === 'applied' && ev.proposalStatus === 'APPLIED' && (
-                  <button
-                    type="button"
-                    disabled={revertingId === ev.proposalId}
-                    onClick={() => handleRevert(ev.proposalId)}
-                    className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--sem-off)]/30 bg-[var(--sem-off)]/10 px-4 text-[13px] font-semibold text-[var(--sem-off-text)] transition-colors hover:bg-[var(--sem-off)]/15 disabled:opacity-50"
-                  >
-                    <IconRefresh
-                      className={`h-4 w-4 ${
-                        revertingId === ev.proposalId ? 'animate-spin' : ''
-                      }`}
-                    />
-                    {revertingId === ev.proposalId ? 'Reverting…' : 'Revert'}
-                  </button>
-                )}
-              </div>
-            ))}
+                  {ev.eventType === 'applied' && ev.proposalStatus === 'APPLIED' && (
+                    <button
+                      type="button"
+                      disabled={revertingId === ev.proposalId}
+                      onClick={() => handleRevert(ev.proposalId)}
+                      className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--sem-off)]/30 bg-[var(--sem-off)]/10 px-4 text-[13px] font-semibold text-[var(--sem-off-text)] transition-colors hover:bg-[var(--sem-off)]/15 disabled:opacity-50"
+                    >
+                      <IconRefresh
+                        className={`h-4 w-4 ${
+                          revertingId === ev.proposalId ? 'animate-spin' : ''
+                        }`}
+                      />
+                      {revertingId === ev.proposalId ? 'Reverting…' : 'Revert'}
+                    </button>
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
       </div>

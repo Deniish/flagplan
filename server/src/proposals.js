@@ -16,6 +16,30 @@ export function verifyAdminPin(providedPin, expectedPin) {
   return crypto.timingSafeEqual(a, b)
 }
 
+function resolveProposedStatusBadge(change, previousState) {
+  const kind = previousState?.kind
+  if (kind === 'PARTIAL_ROLLOUT' || (change?.enabled && Number(change?.rolloutPercentage) < 100)) {
+    return 'PARTIAL'
+  }
+  if (kind === 'SEGMENT_OVERRIDE' || change?.type === 'SEGMENT_OVERRIDE') {
+    return 'PARTIAL'
+  }
+  return change?.enabled ? 'ON' : 'OFF'
+}
+
+function buildCreatedAuditSummary({ change, featureName, previousState, simulationSummary }) {
+  const pct = simulationSummary?.overallPercentage ?? 0
+  if (change?.enabled && Number(change?.rolloutPercentage) < 100) {
+    const scope = previousState?.targetSegmentName || 'All users'
+    return `Proposed PARTIAL (${change.rolloutPercentage}% of ${scope}) on ${featureName} (${pct}% blast radius)`
+  }
+  if (change?.type === 'SEGMENT_OVERRIDE') {
+    const segLabel = previousState?.segmentName || `segment #${change.segmentId}`
+    return `Proposed ${change.enabled ? 'ON' : 'OFF'} override (${segLabel}) on ${featureName} (${pct}% blast radius)`
+  }
+  return `Proposed ${change?.enabled ? 'ON' : 'OFF'} on ${featureName} (${pct}% blast radius)`
+}
+
 export function createProposalStore({
   auditFilePath = process.env.AUDIT_LOG_PATH || DEFAULT_AUDIT_PATH,
   ttlMs = DEFAULT_TTL_MS,
@@ -45,6 +69,7 @@ export function createProposalStore({
     featureName,
     envApiKey,
     envName,
+    statusBadge = null,
     summary,
   }) {
     ensureAuditDir()
@@ -58,6 +83,7 @@ export function createProposalStore({
       featureName,
       envApiKey,
       envName,
+      statusBadge,
       summary,
     }
     events.push(entry)
@@ -98,7 +124,13 @@ export function createProposalStore({
       featureName: proposal.featureName,
       envApiKey: proposal.envApiKey,
       envName: proposal.envName,
-      summary: `Proposed ${proposal.change.enabled ? 'ENABLE' : 'DISABLE'} on ${proposal.featureName} (${simulationSummary.overallPercentage}% blast radius)`,
+      statusBadge: resolveProposedStatusBadge(proposal.change, proposal.previousState),
+      summary: buildCreatedAuditSummary({
+        change: proposal.change,
+        featureName: proposal.featureName,
+        previousState: proposal.previousState,
+        simulationSummary,
+      }),
     })
 
     return proposal
@@ -166,6 +198,7 @@ export function createNetlifyProposalStore(blobStore, { ttlMs = DEFAULT_TTL_MS }
     featureName,
     envApiKey,
     envName,
+    statusBadge = null,
     summary,
   }) {
     const events = await readAuditLog()
@@ -178,6 +211,7 @@ export function createNetlifyProposalStore(blobStore, { ttlMs = DEFAULT_TTL_MS }
       featureName,
       envApiKey,
       envName,
+      statusBadge,
       summary,
     }
     events.push(entry)
@@ -219,7 +253,13 @@ export function createNetlifyProposalStore(blobStore, { ttlMs = DEFAULT_TTL_MS }
       featureName: proposal.featureName,
       envApiKey: proposal.envApiKey,
       envName: proposal.envName,
-      summary: `Proposed ${proposal.change.enabled ? 'ENABLE' : 'DISABLE'} on ${proposal.featureName} (${simulationSummary.overallPercentage}% blast radius)`,
+      statusBadge: resolveProposedStatusBadge(proposal.change, proposal.previousState),
+      summary: buildCreatedAuditSummary({
+        change: proposal.change,
+        featureName: proposal.featureName,
+        previousState: proposal.previousState,
+        simulationSummary,
+      }),
     })
     return proposal
   }

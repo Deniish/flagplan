@@ -223,6 +223,28 @@ function hasTargetStateDrifted({ fullData, env, proposal }) {
   return false
 }
 
+function computeStatusBadgeAfter({
+  fullData,
+  envApiKey,
+  featureId,
+  defaultEnabled,
+  overrideSegmentId = null,
+  overrideEnabled = undefined, // boolean | null (null means removed)
+}) {
+  const existingOverrides = fullData?.envSegmentOverrides?.[envApiKey]?.[featureId] || []
+  const nextOverrides = existingOverrides.filter(
+    (o) => overrideSegmentId == null || Number(o.segment?.id) !== Number(overrideSegmentId),
+  )
+  if (overrideSegmentId != null && typeof overrideEnabled === 'boolean') {
+    nextOverrides.push({ segment: { id: overrideSegmentId }, enabled: overrideEnabled })
+  }
+  const hasDifferingOverride = nextOverrides.some(
+    (o) => Boolean(o.enabled) !== Boolean(defaultEnabled),
+  )
+  if (hasDifferingOverride) return 'PARTIAL'
+  return defaultEnabled ? 'ON' : 'OFF'
+}
+
 function getEffectiveDemoMode() {
   const ctx = getRequestContext()
   if (ctx && typeof ctx.demoMode === 'boolean') return ctx.demoMode
@@ -1055,6 +1077,27 @@ export function createApp({
           })
         }
 
+        const kind = proposal.previousState?.kind || resolveProposalKind(proposal.change)
+        const liveDefaultEnabled = Boolean(liveState?.enabled)
+        const plannedStatusBadge =
+          kind === 'PARTIAL_ROLLOUT'
+            ? 'PARTIAL'
+            : kind === 'SEGMENT_OVERRIDE'
+              ? computeStatusBadgeAfter({
+                  fullData,
+                  envApiKey: proposal.envApiKey,
+                  featureId: proposal.featureId,
+                  defaultEnabled: liveDefaultEnabled,
+                  overrideSegmentId: proposal.change.segmentId,
+                  overrideEnabled: proposal.change.enabled,
+                })
+              : computeStatusBadgeAfter({
+                  fullData,
+                  envApiKey: proposal.envApiKey,
+                  featureId: proposal.featureId,
+                  defaultEnabled: proposal.change.enabled,
+                })
+
         await proposalStore.appendAuditEvent({
           eventType: 'approved',
           proposalId: proposal.id,
@@ -1062,12 +1105,12 @@ export function createApp({
           featureName: proposal.featureName,
           envApiKey: proposal.envApiKey,
           envName: proposal.envName,
+          statusBadge: plannedStatusBadge,
           summary: `Human sign-off approved for ${proposal.featureName} in ${proposal.envName}`,
         })
 
-        const kind = proposal.previousState?.kind || resolveProposalKind(proposal.change)
         let result
-        let appliedSummary = `Applied ${proposal.change.enabled ? 'ENABLED' : 'DISABLED'} to ${proposal.featureName} in ${proposal.envName}`
+        let appliedSummary = `Applied ${proposal.change.enabled ? 'ON' : 'OFF'} (${plannedStatusBadge}) to ${proposal.featureName} in ${proposal.envName}`
 
         if (kind === 'PARTIAL_ROLLOUT') {
           const feature = fullData.features.find((f) => f.id === proposal.featureId) || {
@@ -1097,7 +1140,7 @@ export function createApp({
             rolloutSegmentCreated: ensured.created,
             rolloutPercentage: proposal.change.rolloutPercentage,
           }
-          appliedSummary = `Applied ${proposal.change.rolloutPercentage}% staged rollout (${targetSegment?.name || 'All users'} via ${ensured.segment.name}) to ${proposal.featureName} in ${proposal.envName}`
+          appliedSummary = `Applied PARTIAL (${proposal.change.rolloutPercentage}% of ${targetSegment?.name || 'All users'} via ${ensured.segment.name}) to ${proposal.featureName} in ${proposal.envName}`
         } else if (kind === 'SEGMENT_OVERRIDE') {
           result = await updateSegmentOverride({
             env,
@@ -1106,7 +1149,7 @@ export function createApp({
             enabled: proposal.change.enabled,
           })
           const segLabel = proposal.previousState?.segmentName || `segment #${proposal.change.segmentId}`
-          appliedSummary = `Applied segment override (${segLabel}: ${proposal.change.enabled ? 'ENABLED' : 'DISABLED'}) to ${proposal.featureName} in ${proposal.envName}`
+          appliedSummary = `Applied segment override (${segLabel}: ${proposal.change.enabled ? 'ON' : 'OFF'}) on ${proposal.featureName} in ${proposal.envName}`
         } else {
           result = await updateFeatureState({
             env,
@@ -1128,6 +1171,7 @@ export function createApp({
           featureName: proposal.featureName,
           envApiKey: proposal.envApiKey,
           envName: proposal.envName,
+          statusBadge: plannedStatusBadge,
           summary: appliedSummary,
         })
 
@@ -1282,6 +1326,36 @@ export function createApp({
         proposal.revertedAt = new Date().toISOString()
         await proposalStore.saveProposal?.(proposal)
 
+        const liveDefaultEnabled = Boolean(liveState?.enabled)
+        const revertStatusBadge =
+          kind === 'PARTIAL_ROLLOUT'
+            ? computeStatusBadgeAfter({
+                fullData,
+                envApiKey: proposal.envApiKey,
+                featureId: proposal.featureId,
+                defaultEnabled: liveDefaultEnabled,
+                overrideSegmentId:
+                  proposal.applyResult?.rolloutSegmentId ||
+                  (fullData.segments || []).find((s) => s.name === prev.rolloutSegmentName)?.id ||
+                  null,
+                overrideEnabled: prev.existed ? Boolean(prev.enabled) : null,
+              })
+            : kind === 'SEGMENT_OVERRIDE'
+              ? computeStatusBadgeAfter({
+                  fullData,
+                  envApiKey: proposal.envApiKey,
+                  featureId: proposal.featureId,
+                  defaultEnabled: liveDefaultEnabled,
+                  overrideSegmentId: proposal.change.segmentId,
+                  overrideEnabled: prev.existed ? Boolean(prev.enabled) : null,
+                })
+              : computeStatusBadgeAfter({
+                  fullData,
+                  envApiKey: proposal.envApiKey,
+                  featureId: proposal.featureId,
+                  defaultEnabled: Boolean(prev.enabled),
+                })
+
         await proposalStore.appendAuditEvent({
           eventType: 'reverted',
           proposalId: proposal.id,
@@ -1289,6 +1363,7 @@ export function createApp({
           featureName: proposal.featureName,
           envApiKey: proposal.envApiKey,
           envName: proposal.envName,
+          statusBadge: revertStatusBadge,
           summary: revertSummary,
         })
 

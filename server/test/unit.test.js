@@ -16,6 +16,11 @@ import {
   ProposalIdParamSchema,
 } from '../src/schemas.js'
 import { buildRolloutSegmentName, buildRolloutSegmentRules } from '../src/flagsmith.js'
+import {
+  resolveLiveFlagStatus,
+  getOverridesSignature,
+  extractSegmentPercentage,
+} from '../../client/src/utils/flagStatus.js'
 
 describe('evaluator.js', () => {
   const identity = {
@@ -277,5 +282,36 @@ describe('flagsmith.js rollout helpers', () => {
       identityInSegment({ id: 901, rules: combinedRules }, { id: 'usr_0001', traits: { plan: 'free' } }),
       false,
     )
+  })
+})
+
+describe('flagStatus.js ON / OFF / PARTIAL resolver', () => {
+  it('classifies default ON/OFF and segment or percentage overrides as PARTIAL', () => {
+    assert.equal(resolveLiveFlagStatus({ envState: { enabled: false }, segmentOverrides: [] }).status, 'OFF')
+    assert.equal(resolveLiveFlagStatus({ envState: { enabled: true }, segmentOverrides: [] }).status, 'ON')
+
+    const partialPct = resolveLiveFlagStatus({
+      envState: { enabled: false },
+      segmentOverrides: [
+        {
+          enabled: true,
+          segment: {
+            id: 901,
+            name: 'flagplan_new_checkout_paying_customers_pct',
+            rules: buildRolloutSegmentRules({ targetSegment: null, rolloutPercentage: 30 }),
+          },
+        },
+      ],
+    })
+    assert.equal(partialPct.status, 'PARTIAL')
+    assert.equal(partialPct.shortLabel, 'PARTIAL (30%)')
+    assert.equal(extractSegmentPercentage(partialPct), null)
+    assert.ok(getOverridesSignature([{ segment: { id: 901 }, enabled: true }]).length > 0)
+
+    const partialExcept = resolveLiveFlagStatus({
+      envState: { enabled: true },
+      segmentOverrides: [{ enabled: false, segment: { id: 401, name: 'paying_customers', rules: [] } }],
+    })
+    assert.equal(partialExcept.status, 'PARTIAL')
   })
 })

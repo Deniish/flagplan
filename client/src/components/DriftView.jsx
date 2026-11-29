@@ -1,10 +1,19 @@
 import { useMemo } from 'react'
 import { IconDrift, IconArrowRight, IconCheckCircle } from './Icons'
+import {
+  resolveLiveFlagStatus,
+  getOverridesSignature,
+  getLiveStatusBadgeClass,
+} from '../utils/flagStatus'
 
 export default function DriftView({ overview, onPlanSync }) {
-  const environments = overview?.environments || []
-  const features = overview?.features || []
-  const envStates = overview?.envFeatureStates || {}
+  const environments = useMemo(() => overview?.environments || [], [overview?.environments])
+  const features = useMemo(() => overview?.features || [], [overview?.features])
+  const envStates = useMemo(() => overview?.envFeatureStates || {}, [overview?.envFeatureStates])
+  const envSegmentOverrides = useMemo(
+    () => overview?.envSegmentOverrides || {},
+    [overview?.envSegmentOverrides],
+  )
 
   const sourceEnv = environments[1] || environments[0] // e.g. Development
   const targetEnv = environments[0] // e.g. Production
@@ -13,28 +22,38 @@ export default function DriftView({ overview, onPlanSync }) {
     if (!sourceEnv || !targetEnv || sourceEnv.api_key === targetEnv.api_key) return []
     const srcStates = envStates[sourceEnv.api_key] || []
     const tgtStates = envStates[targetEnv.api_key] || []
+    const srcOvMap = envSegmentOverrides[sourceEnv.api_key] || {}
+    const tgtOvMap = envSegmentOverrides[targetEnv.api_key] || {}
 
     const list = []
     for (const feat of features) {
-      const s = srcStates.find((x) => x.feature === feat.id)
-      const t = tgtStates.find((x) => x.feature === feat.id)
-      const sEnabled = Boolean(s?.enabled)
-      const tEnabled = Boolean(t?.enabled)
+      const s = srcStates.find((x) => x.feature === feat.id && !x.feature_segment)
+      const t = tgtStates.find((x) => x.feature === feat.id && !x.feature_segment)
+      const sOv = srcOvMap[feat.id] || []
+      const tOv = tgtOvMap[feat.id] || []
+      const sourceInfo = resolveLiveFlagStatus({ envState: s, segmentOverrides: sOv })
+      const targetInfo = resolveLiveFlagStatus({ envState: t, segmentOverrides: tOv })
       const sVal = s?.feature_state_value ?? null
       const tVal = t?.feature_state_value ?? null
 
-      if (sEnabled !== tEnabled || JSON.stringify(sVal) !== JSON.stringify(tVal)) {
+      if (
+        sourceInfo.status !== targetInfo.status ||
+        getOverridesSignature(sOv) !== getOverridesSignature(tOv) ||
+        JSON.stringify(sVal) !== JSON.stringify(tVal)
+      ) {
         list.push({
           feature: feat,
-          sourceEnabled: sEnabled,
-          targetEnabled: tEnabled,
+          sourceEnabled: sourceInfo.defaultEnabled,
+          targetEnabled: targetInfo.defaultEnabled,
+          sourceStatus: sourceInfo,
+          targetStatus: targetInfo,
           sourceVal: sVal,
           targetVal: tVal,
         })
       }
     }
     return list
-  }, [environments, features, envStates, sourceEnv, targetEnv])
+  }, [features, envStates, envSegmentOverrides, sourceEnv, targetEnv])
 
   return (
     <div className="space-y-4" aria-live="polite">
@@ -90,33 +109,38 @@ export default function DriftView({ overview, onPlanSync }) {
                   <div className="font-mono text-[13px] font-semibold text-[var(--text-primary)]">
                     {item.feature.name}
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px]">
-                    <span className="text-[var(--text-secondary)]">
-                      {sourceEnv.name}:{' '}
-                      <strong
-                        className={
-                          item.sourceEnabled
-                            ? 'text-[var(--sem-on-text)]'
-                            : 'text-[var(--text-primary)]'
-                        }
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px]">
+                    <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+                      <span>{sourceEnv.name}:</span>
+                      <span
+                        title={item.sourceStatus.detail}
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${getLiveStatusBadgeClass(
+                          item.sourceStatus.status,
+                        )}`}
                       >
-                        {item.sourceEnabled ? 'ON' : 'OFF'}
-                      </strong>
+                        {item.sourceStatus.shortLabel}
+                      </span>
                     </span>
                     <IconArrowRight className="h-3.5 w-3.5 text-[var(--text-tertiary)]" />
-                    <span className="text-[var(--text-secondary)]">
-                      {targetEnv.name}:{' '}
-                      <strong
-                        className={
-                          item.targetEnabled
-                            ? 'text-[var(--sem-on-text)]'
-                            : 'text-[var(--text-primary)]'
-                        }
+                    <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+                      <span>{targetEnv.name}:</span>
+                      <span
+                        title={item.targetStatus.detail}
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${getLiveStatusBadgeClass(
+                          item.targetStatus.status,
+                        )}`}
                       >
-                        {item.targetEnabled ? 'ON' : 'OFF'}
-                      </strong>
+                        {item.targetStatus.shortLabel}
+                      </span>
                     </span>
                   </div>
+                  {(item.sourceStatus.status === 'PARTIAL' || item.targetStatus.status === 'PARTIAL') && (
+                    <div className="mt-1 font-mono text-[11px] text-[var(--text-tertiary)]">
+                      {item.targetStatus.status === 'PARTIAL'
+                        ? `${targetEnv.name}: ${item.targetStatus.detail}`
+                        : `${sourceEnv.name}: ${item.sourceStatus.detail}`}
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -125,7 +149,7 @@ export default function DriftView({ overview, onPlanSync }) {
                     onPlanSync({
                       envApiKey: targetEnv.api_key,
                       featureId: item.feature.id,
-                      targetEnabled: item.sourceEnabled,
+                      targetEnabled: item.sourceStatus.status === 'ON' || item.sourceEnabled,
                     })
                   }
                   className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)]"

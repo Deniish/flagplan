@@ -31,6 +31,11 @@ import {
   IconFlag,
   IconExternalLink,
 } from './components/Icons'
+import {
+  resolveLiveFlagStatus,
+  getOverridesSignature,
+  getLiveStatusBadgeClass,
+} from './utils/flagStatus'
 
 const getDemoSiteUrl = () => {
   if (import.meta.env.VITE_DEMO_SITE_URL) return import.meta.env.VITE_DEMO_SITE_URL
@@ -493,9 +498,23 @@ export default function App() {
     return findDefaultFeatureState(currentEnvStates, currentFeature.id)
   }, [currentFeature, currentEnvStates, findDefaultFeatureState])
 
+  const currentFlagLiveStatus = useMemo(() => {
+    if (!currentFeature) {
+      return resolveLiveFlagStatus({ envState: null, segmentOverrides: [] })
+    }
+    const overrides =
+      (currentEnv && overview?.envSegmentOverrides?.[currentEnv.api_key]?.[currentFeature.id]) || []
+    return resolveLiveFlagStatus({ envState: currentFeatureState, segmentOverrides: overrides })
+  }, [overview, currentEnv, currentFeature, currentFeatureState])
+
   const activeFlagsCount = useMemo(() => {
-    return currentEnvStates.filter((s) => s.enabled && !s.feature_segment).length
-  }, [currentEnvStates])
+    if (!overview?.features || !currentEnv) return 0
+    return overview.features.filter((f) => {
+      const st = findDefaultFeatureState(currentEnvStates, f.id)
+      const ov = overview.envSegmentOverrides?.[currentEnv.api_key]?.[f.id] || []
+      return resolveLiveFlagStatus({ envState: st, segmentOverrides: ov }).status !== 'OFF'
+    }).length
+  }, [overview, currentEnv, currentEnvStates, findDefaultFeatureState])
 
   // Canonical Change object ensuring Apply matches Preview 1:1
   const proposedChange = useMemo(() => {
@@ -858,13 +877,27 @@ export default function App() {
   const driftedCount = useMemo(() => {
     const envs = overview?.environments || []
     if (envs.length < 2) return 0
-    const src = overview.envFeatureStates?.[envs[1].api_key] || []
-    const tgt = overview.envFeatureStates?.[envs[0].api_key] || []
+    const srcEnv = envs[1]
+    const tgtEnv = envs[0]
+    const src = overview.envFeatureStates?.[srcEnv.api_key] || []
+    const tgt = overview.envFeatureStates?.[tgtEnv.api_key] || []
+    const srcOverridesMap = overview.envSegmentOverrides?.[srcEnv.api_key] || {}
+    const tgtOverridesMap = overview.envSegmentOverrides?.[tgtEnv.api_key] || {}
     let count = 0
     for (const f of overview?.features || []) {
       const a = findDefaultFeatureState(src, f.id)
       const b = findDefaultFeatureState(tgt, f.id)
-      if (Boolean(a?.enabled) !== Boolean(b?.enabled)) count++
+      const aOv = srcOverridesMap[f.id] || []
+      const bOv = tgtOverridesMap[f.id] || []
+      const aStatus = resolveLiveFlagStatus({ envState: a, segmentOverrides: aOv })
+      const bStatus = resolveLiveFlagStatus({ envState: b, segmentOverrides: bOv })
+      if (
+        aStatus.status !== bStatus.status ||
+        getOverridesSignature(aOv) !== getOverridesSignature(bOv) ||
+        JSON.stringify(a?.feature_state_value ?? null) !== JSON.stringify(b?.feature_state_value ?? null)
+      ) {
+        count++
+      }
     }
     return count
   }, [overview, findDefaultFeatureState])
@@ -1108,13 +1141,12 @@ export default function App() {
         minHeight: 230,
         headerRight: (
           <span
-            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-              currentFeatureState?.enabled
-                ? 'bg-[#30d158]/15 text-[var(--sem-on-text)]'
-                : 'bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]'
-            }`}
+            title={currentFlagLiveStatus.detail}
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${getLiveStatusBadgeClass(
+              currentFlagLiveStatus.status,
+            )}`}
           >
-            Live: {currentFeatureState?.enabled ? 'ON' : 'OFF'}
+            Live: {currentFlagLiveStatus.shortLabel}
           </span>
         ),
         content: isOverviewLoading ? (
@@ -1560,9 +1592,16 @@ export default function App() {
                       >
                         {overview?.features?.map((f) => {
                           const st = findDefaultFeatureState(currentEnvStates, f.id)
+                          const ov =
+                            (currentEnv && overview?.envSegmentOverrides?.[currentEnv.api_key]?.[f.id]) ||
+                            []
+                          const liveSt = resolveLiveFlagStatus({
+                            envState: st,
+                            segmentOverrides: ov,
+                          })
                           return (
                             <option key={f.id} value={f.id}>
-                              {f.name} ({st?.enabled ? 'ON' : 'OFF'})
+                              {f.name} ({liveSt.shortLabel})
                             </option>
                           )
                         })}

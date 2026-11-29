@@ -693,6 +693,17 @@ describe('FlagPlan API integration (offline mock Flagsmith)', () => {
       false,
     )
 
+    // Verify activity log recorded PARTIAL statusBadge on apply and OFF on revert
+    const actBody = await (await fetch(`${baseUrl}/api/activity`)).json()
+    const pctAppliedEv = actBody.events.find(
+      (e) => e.proposalId === pctProp.id && e.eventType === 'applied',
+    )
+    const pctRevertedEv = actBody.events.find(
+      (e) => e.proposalId === pctProp.id && e.eventType === 'reverted',
+    )
+    assert.equal(pctAppliedEv?.statusBadge, 'PARTIAL')
+    assert.equal(pctRevertedEv?.statusBadge, 'OFF')
+
     // 3. Direct SEGMENT_OVERRIDE on legacy non-v2 Development environment
     const devCreate = await fetch(`${baseUrl}/api/proposals`, {
       method: 'POST',
