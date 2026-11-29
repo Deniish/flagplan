@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const __dirname = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd()
 const DEFAULT_AUDIT_PATH = path.resolve(__dirname, '../data/audit.json')
 const DEFAULT_TTL_MS = 10 * 60 * 1000 // 10 minutes
 
