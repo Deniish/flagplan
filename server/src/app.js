@@ -6,9 +6,22 @@ import helmet from 'helmet'
 import rateLimit from 'express-rate-limit'
 import {
   summarise,
+  getProject,
+  createOrGetProject,
   getFullProjectData,
   updateFeatureState,
 } from './flagsmith.js'
+import {
+  VAULT_COOKIE_NAME,
+  VAULT_TTL_MS,
+  VAULT_TTL_SECONDS,
+  encryptVault,
+  decryptVault,
+  hashPin,
+  verifyPinDigest,
+  runWithRequestContext,
+  getRequestContext,
+} from './cryptoVault.js'
 import { POPULATION } from './population.js'
 import { computeSimulationDiff } from './diff.js'
 import { evaluateFeature } from './evaluator.js'
@@ -25,18 +38,50 @@ import {
   ProposalCreateBodySchema,
   ProposalIdParamSchema,
   EmptyBodySchema,
+  LoginBodySchema,
+  RegisterBodySchema,
 } from './schemas.js'
+
+const SESSION_COOKIE_NAME = 'flagplan_session'
+
+function parseCookies(cookieHeader) {
+  const out = {}
+  if (!cookieHeader || typeof cookieHeader !== 'string') return out
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx <= 0) continue
+    const key = part.slice(0, idx).trim()
+    const rawVal = part.slice(idx + 1).trim()
+    if (!key) continue
+    try {
+      out[key] = decodeURIComponent(rawVal)
+    } catch {
+      out[key] = rawVal
+    }
+  }
+  return out
+}
+
+function buildSessionCookie(value, maxAgeSeconds = 86_400) {
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`
+}
+
+function buildVaultCookie(value, maxAgeSeconds = VAULT_TTL_SECONDS) {
+  return `${VAULT_COOKIE_NAME}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_CLIENT_DIST = path.resolve(__dirname, '../../client/dist')
 
-function validateZod(schema, source = 'body') {
+function validateZod(schema, source = 'body', { exposeMessage = false } = {}) {
   return (req, res, next) => {
     const target = source === 'query' ? req.query : source === 'params' ? req.params : req.body
     const parsed = schema.safeParse(target)
     if (!parsed.success) {
       return res.status(400).json({
-        error: 'Invalid request parameters.',
+        error: exposeMessage
+          ? parsed.error.issues?.[0]?.message || 'Invalid request parameters.'
+          : 'Invalid request parameters.',
         requestId: req.id,
       })
     }
@@ -59,8 +104,22 @@ function validateApplyableChange(change) {
   return null
 }
 
+function getEffectiveDemoMode() {
+  const ctx = getRequestContext()
+  if (ctx && typeof ctx.demoMode === 'boolean') return ctx.demoMode
+  return process.env.DEMO_MODE === 'true'
+}
+
+function verifyEffectiveAdminPin(providedPin) {
+  const ctx = getRequestContext()
+  if (ctx?.adminPinHash) {
+    return verifyPinDigest(providedPin, ctx.adminPinHash)
+  }
+  return verifyAdminPin(providedPin, process.env.ADMIN_PIN)
+}
+
 function requireWriteEnabled(req, res, next) {
-  if (process.env.DEMO_MODE === 'true') {
+  if (getEffectiveDemoMode()) {
     return res.status(403).json({
       error: 'Demo mode is read-only. Write operations are disabled.',
       requestId: req.id,
@@ -98,12 +157,33 @@ export function createApp({
           objectSrc: ["'none'"],
           frameAncestors: ["'none'"],
           baseUri: ["'self'"],
+          formAction: ["'self'"],
         },
       },
     }),
   )
 
   app.use(express.json({ limit: '50kb' }))
+
+  // Server Proxy context: decrypts AES-256-GCM HttpOnly vault cookie strictly in RAM per request
+  app.use((req, _res, next) => {
+    const cookies = parseCookies(req.headers.cookie)
+    const rawVault = cookies[VAULT_COOKIE_NAME]
+    const vault = rawVault ? decryptVault(rawVault) : null
+    req.vault = vault
+    const ctx = vault
+      ? {
+          flagsmithToken: vault.flagsmithToken,
+          flagsmithApiUrl: vault.flagsmithApiUrl,
+          projectName: vault.projectName,
+          geminiKey: vault.geminiKey,
+          adminPinHash: vault.adminPinHash,
+          demoMode: Boolean(vault.demoMode),
+          vaultExpiresAt: vault.exp,
+        }
+      : {}
+    runWithRequestContext(ctx, () => next())
+  })
 
   const generalLimiter = rateLimit({
     windowMs: 60_000,
@@ -120,6 +200,25 @@ export function createApp({
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'AI rate limit reached. Please wait a minute before retrying.' },
+  })
+
+  const activeSessions = new Set()
+  let isWorkspaceLoggedOut = false
+
+  function isSessionEndedForRequest(req) {
+    const cookies = parseCookies(req.headers.cookie)
+    const token = cookies[SESSION_COOKIE_NAME]
+    if (token === 'logged_out') return true
+    if (token) return !activeSessions.has(token)
+    return isWorkspaceLoggedOut
+  }
+
+  const authLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 25,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many login attempts, please wait a minute before retrying.' },
   })
 
   app.use('/api', generalLimiter)
@@ -204,7 +303,215 @@ export function createApp({
   }
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, demoMode: process.env.DEMO_MODE === 'true' })
+    res.json({ ok: true, demoMode: getEffectiveDemoMode() })
+  })
+
+  app.get('/api/auth/session', (req, res) => {
+    const hasVault = Boolean(req.vault)
+    const vaultExpiresAt = req.vault?.exp || null
+    const baseMeta = {
+      hasVault,
+      vaultExpiresAt,
+      vaultTtlHours: 24,
+      projectNameHint: hasVault ? req.vault.projectName : undefined,
+    }
+
+    if (isSessionEndedForRequest(req)) {
+      return res.json({
+        ...baseMeta,
+        authenticated: false,
+        explicitLogout: true,
+        sessionEnded: true,
+      })
+    }
+
+    const cookies = parseCookies(req.headers.cookie)
+    const token = cookies[SESSION_COOKIE_NAME]
+    if (token && activeSessions.has(token)) {
+      return res.json({
+        ...baseMeta,
+        authenticated: true,
+        explicitLogout: false,
+        sessionEnded: false,
+      })
+    }
+    return res.json({
+      ...baseMeta,
+      authenticated: true,
+      implicitSession: true,
+      sessionEnded: false,
+    })
+  })
+
+  app.post(
+    '/api/auth/register',
+    authLimiter,
+    validateZod(RegisterBodySchema, 'body', { exposeMessage: true }),
+    async (req, res) => {
+      try {
+        const {
+          flagsmithToken,
+          flagsmithApiUrl,
+          projectName,
+          geminiKey,
+          adminPin,
+          demoMode,
+          host,
+          port,
+          seedStarter,
+        } = req.validated.body
+
+        const cleanApiUrl = flagsmithApiUrl.replace(/\/$/, '')
+        const cleanGemini = geminiKey ? geminiKey.trim() : ''
+        const adminPinHash = hashPin(adminPin)
+
+        const tempCtx = {
+          flagsmithToken,
+          flagsmithApiUrl: cleanApiUrl,
+          projectName,
+          geminiKey: cleanGemini,
+          adminPinHash,
+          demoMode: Boolean(demoMode),
+        }
+
+        const outcome = await runWithRequestContext(tempCtx, async () => {
+          const { project, created, seeded } = await createOrGetProject({
+            name: projectName,
+            seedStarter: Boolean(seedStarter),
+          })
+          const full = await getFullProjectData(true)
+          return { project, owner: full.owner || null, created, seeded }
+        })
+
+        const vaultToken = encryptVault({
+          flagsmithToken,
+          flagsmithApiUrl: cleanApiUrl,
+          projectName: outcome.project?.name || projectName,
+          geminiKey: cleanGemini,
+          adminPinHash,
+          demoMode: Boolean(demoMode),
+          host,
+          port,
+        })
+
+        const sessionToken = crypto.randomBytes(24).toString('hex')
+        if (activeSessions.size > 500) activeSessions.clear()
+        activeSessions.add(sessionToken)
+        isWorkspaceLoggedOut = false
+
+        res.setHeader('Set-Cookie', [
+          buildVaultCookie(vaultToken, VAULT_TTL_SECONDS),
+          buildSessionCookie(sessionToken, VAULT_TTL_SECONDS),
+        ])
+
+        return res.status(201).json({
+          ok: true,
+          authenticated: true,
+          projectCreated: outcome.created,
+          seeded: outcome.seeded,
+          project: { id: outcome.project?.id, name: outcome.project?.name || projectName },
+          owner: outcome.owner,
+          ttlHours: 24,
+          vaultExpiresAt: Date.now() + VAULT_TTL_MS,
+          redirectTo: '/',
+        })
+      } catch (err) {
+        console.error(`[${req.id}] Register failed:`, err.message)
+        if (err.statusCode === 401 || err.statusCode === 403) {
+          return res.status(401).json({
+            error:
+              'Flagsmith rejected this Management API Token. Check API Access permissions and try again.',
+            requestId: req.id,
+          })
+        }
+        if (err.statusCode === 400 || err.statusCode === 404) {
+          return res.status(400).json({
+            error: err.message || 'Could not configure Flagsmith project.',
+            requestId: req.id,
+          })
+        }
+        return res.status(502).json({
+          error:
+            'Could not reach Flagsmith API at that URL. Verify your Flagsmith API URL and connection.',
+          requestId: req.id,
+        })
+      }
+    },
+  )
+
+  app.post('/api/auth/login', authLimiter, validateZod(LoginBodySchema, 'body'), async (req, res) => {
+    try {
+      const { username, adminPin } = req.validated.body
+      const ctx = getRequestContext()
+      let projectName = ctx?.projectName || process.env.FLAGSMITH_PROJECT_NAME || ''
+      let owner = null
+
+      try {
+        const data = await getFullProjectData(false)
+        projectName = data.project?.name || projectName
+        owner = data.owner || null
+      } catch {
+        try {
+          const proj = await getProject()
+          projectName = proj?.name || projectName
+        } catch {
+          // fallback to configured project name when Flagsmith lookup is temporarily unavailable
+        }
+      }
+
+      const normalizedInput = username.trim().toLowerCase()
+      const allowedCandidates = [projectName, owner?.email]
+        .filter(Boolean)
+        .map((val) => String(val).trim().toLowerCase())
+
+      const usernameOk = allowedCandidates.length > 0 && allowedCandidates.includes(normalizedInput)
+      const pinOk = verifyEffectiveAdminPin(adminPin)
+
+      if (!usernameOk || !pinOk) {
+        return res.status(401).json({
+          error: 'Invalid Flagsmith username or Admin PIN.',
+          requestId: req.id,
+        })
+      }
+
+      const sessionToken = crypto.randomBytes(24).toString('hex')
+      if (activeSessions.size > 500) activeSessions.clear()
+      activeSessions.add(sessionToken)
+      isWorkspaceLoggedOut = false
+
+      res.setHeader('Set-Cookie', buildSessionCookie(sessionToken, VAULT_TTL_SECONDS))
+      return res.json({
+        ok: true,
+        authenticated: true,
+        projectName,
+        owner,
+        redirectTo: '/',
+      })
+    } catch (err) {
+      console.error(`[${req.id}] Login error:`, err)
+      return res.status(500).json({ error: 'Authentication failed.', requestId: req.id })
+    }
+  })
+
+  app.post('/api/auth/logout', validateZod(EmptyBodySchema, 'body'), (req, res) => {
+    const cookies = parseCookies(req.headers.cookie)
+    const token = cookies[SESSION_COOKIE_NAME]
+    if (token) activeSessions.delete(token)
+    isWorkspaceLoggedOut = true
+    res.setHeader('Set-Cookie', buildSessionCookie('logged_out', 604_800))
+    return res.json({ ok: true, authenticated: false, sessionEnded: true, redirectTo: '/home' })
+  })
+
+  app.post('/api/auth/clear-vault', validateZod(EmptyBodySchema, 'body'), (req, res) => {
+    const cookies = parseCookies(req.headers.cookie)
+    const token = cookies[SESSION_COOKIE_NAME]
+    if (token) activeSessions.delete(token)
+    isWorkspaceLoggedOut = true
+    res.setHeader('Set-Cookie', [
+      buildVaultCookie('', 0),
+      buildSessionCookie('logged_out', 604_800),
+    ])
+    return res.json({ ok: true, authenticated: false, sessionEnded: true, hasVault: false })
   })
 
   app.get('/api/flagsmith/verify', async (req, res) => {
@@ -223,13 +530,20 @@ export function createApp({
     '/api/flagsmith/overview',
     validateZod(OverviewQuerySchema, 'query'),
     async (req, res) => {
+      if (isSessionEndedForRequest(req)) {
+        return res.status(401).json({
+          error: 'FlagPlan session has ended. Log in to restore access.',
+          code: 'SESSION_ENDED',
+          requestId: req.id,
+        })
+      }
       try {
         const refresh = req.validated.query.refresh
         const forceRefresh = refresh === '1' || refresh === 'true'
         const data = await getFullProjectData(forceRefresh)
         res.json({
           ...data,
-          demoMode: process.env.DEMO_MODE === 'true',
+          demoMode: getEffectiveDemoMode(),
         })
       } catch (err) {
         console.error(`[${req.id}] Overview failed:`, err)
@@ -242,6 +556,13 @@ export function createApp({
   )
 
   app.get('/api/identities', validateZod(IdentitiesQuerySchema, 'query'), (req, res) => {
+    if (isSessionEndedForRequest(req)) {
+      return res.status(401).json({
+        error: 'FlagPlan session has ended. Log in to restore access.',
+        code: 'SESSION_ENDED',
+        requestId: req.id,
+      })
+    }
     const query = (req.validated.query.q || '').toLowerCase()
     if (!query) {
       return res.json({ total: POPULATION.length, identities: POPULATION.slice(0, 100) })
@@ -362,6 +683,13 @@ export function createApp({
   )
 
   app.post('/api/trace', validateZod(TraceBodySchema, 'body'), async (req, res) => {
+    if (isSessionEndedForRequest(req)) {
+      return res.status(401).json({
+        error: 'FlagPlan session has ended. Log in to restore access.',
+        code: 'SESSION_ENDED',
+        requestId: req.id,
+      })
+    }
     try {
       const { userId, featureName, envApiKey } = req.validated.body
       const user = POPULATION.find((u) => u.id === userId)
@@ -527,7 +855,7 @@ export function createApp({
     async (req, res) => {
       try {
         const pin = req.get('x-admin-pin')
-        if (!verifyAdminPin(pin, process.env.ADMIN_PIN)) {
+        if (!verifyEffectiveAdminPin(pin)) {
           return res.status(401).json({ error: 'Invalid or missing x-admin-pin.', requestId: req.id })
         }
 
@@ -677,7 +1005,7 @@ export function createApp({
     async (req, res) => {
       try {
         const pin = req.get('x-admin-pin')
-        if (!verifyAdminPin(pin, process.env.ADMIN_PIN)) {
+        if (!verifyEffectiveAdminPin(pin)) {
           return res.status(401).json({ error: 'Invalid or missing x-admin-pin.', requestId: req.id })
         }
 
@@ -750,7 +1078,9 @@ export function createApp({
 
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api')) {
-      return res.sendFile(path.join(clientDist, 'index.html'))
+      return res.sendFile('index.html', { root: clientDist, dotfiles: 'allow' }, (err) => {
+        if (err && !res.headersSent) next(err)
+      })
     }
     next()
   })

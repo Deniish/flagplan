@@ -1,20 +1,18 @@
 import { useState, useEffect } from 'react'
 import {
-  SlidersHorizontal,
   RefreshCw,
-  User,
   Search,
   X,
   WifiOff,
-  ChevronUp,
   Layers,
-  Pause,
-  Play,
 } from 'lucide-react'
 import { searchStoreIdentities } from '../services/flagService'
 import { Skeleton } from './Skeleton'
 
 export default function FlagPlanDockAndDrawer({
+  isOpen = false,
+  onClose,
+  onSessionEnded,
   environments,
   selectedEnvKey,
   onSelectEnvKey,
@@ -31,18 +29,21 @@ export default function FlagPlanDockAndDrawer({
   pollCountdownSec,
   onManualRefresh,
 }) {
-  const [drawerOpen, setDrawerOpen] = useState(false)
   const [userQuery, setUserQuery] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [isSearchingUsers, setIsSearchingUsers] = useState(false)
 
   useEffect(() => {
-    if (!drawerOpen) return
+    if (!isOpen) return
     let active = true
     const timer = setTimeout(async () => {
       setIsSearchingUsers(true)
       const res = await searchStoreIdentities(userQuery)
       if (active) {
+        if (res.sessionEnded) {
+          onSessionEnded?.()
+          return
+        }
         setSearchResults(res.identities || [])
         setIsSearchingUsers(false)
       }
@@ -51,15 +52,13 @@ export default function FlagPlanDockAndDrawer({
       active = false
       clearTimeout(timer)
     }
-  }, [drawerOpen, userQuery])
-
-  const enabledCount = evaluations.filter((e) => e.enabled).length
+  }, [isOpen, userQuery, onSessionEnded])
 
   return (
     <>
-      {/* Recent Flag Flip Toast Strip above the floating control pill */}
+      {/* Recent Flag Flip Toast Strip */}
       {recentFlips.length > 0 && (
-        <div className="pointer-events-none fixed bottom-20 left-1/2 z-40 flex -translate-x-1/2 flex-wrap justify-center gap-2 px-4">
+        <div className="pointer-events-none fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 flex-wrap justify-center gap-2 px-4">
           {recentFlips.map((flip) => (
             <div
               key={flip.name}
@@ -81,146 +80,11 @@ export default function FlagPlanDockAndDrawer({
         </div>
       )}
 
-      {/* Compact Bottom Floating FlagPlan Live Control Pill */}
-      <div className="fixed bottom-4 left-1/2 z-40 w-[calc(100%-24px)] max-w-4xl -translate-x-1/2">
-        <div
-          className={`atelier-chrome flex flex-wrap items-center justify-between gap-2.5 rounded-full border border-[var(--border-strong)] px-3.5 py-2 shadow-lg ${
-            recentFlips.length > 0 ? 'flag-flip-pulse' : ''
-          }`}
-        >
-          {/* Left: Connection status + Environment Segmented Pill */}
-          <div className="flex items-center gap-2.5">
-            <div className="flex items-center gap-1.5 pl-1 text-[11px] font-semibold">
-              {isOffline ? (
-                <>
-                  <WifiOff strokeWidth={1.75} className="h-3.5 w-3.5 text-[var(--sem-warn)]" />
-                  <span className="text-[var(--sem-warn-ink)]">Offline Mock</span>
-                </>
-              ) : (
-                <>
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      isRefreshing ? 'bg-[var(--accent)]' : 'bg-[var(--sem-on)]'
-                    }`}
-                  />
-                  <span className="text-[var(--ink-primary)]">
-                    {isRefreshing ? 'Syncing…' : 'FlagPlan Live'}
-                  </span>
-                </>
-              )}
-            </div>
-
-            <div
-              role="group"
-              aria-label="Flagsmith environment switcher"
-              className="flex rounded-full bg-[var(--bg-subtle)] p-0.5 text-[11px] font-medium"
-            >
-              {environments.map((env) => {
-                const isSelected = env.api_key === selectedEnvKey
-                return (
-                  <button
-                    key={env.api_key}
-                    type="button"
-                    disabled={isRefreshing && isSelected}
-                    onClick={() => onSelectEnvKey(env.api_key)}
-                    className={`rounded-full px-2.5 py-1 transition-colors ${
-                      isSelected
-                        ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--ink-primary)] shadow-2xs'
-                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                    }`}
-                  >
-                    {env.name}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-
-          {/* Center: Active User Trait Chip */}
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            title="Change persona or inspect flags"
-            className="hidden items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] transition-colors hover:border-[var(--border-strong)] sm:inline-flex"
-          >
-            <User strokeWidth={1.5} className="h-3 w-3 text-[var(--accent)]" />
-            <span className="font-mono font-semibold text-[var(--ink-primary)]">
-              {activeUserId}
-            </span>
-            {isRefreshing ? (
-              <Skeleton className="h-3 w-16" />
-            ) : (
-              activeUser?.traits && (
-                <span className="text-[var(--ink-tertiary)]">
-                  &middot; {activeUser.traits.plan} &middot; {activeUser.traits.region.toUpperCase()}
-                </span>
-              )
-            )}
-          </button>
-
-          {/* Right: Auto-sync toggle + Manual Refresh + Expand Inspector */}
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onToggleAutoSync}
-              title={
-                isAutoSyncOn
-                  ? 'Pause automatic background flag polling'
-                  : 'Enable automatic background polling from FlagPlan'
-              }
-              className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
-                isAutoSyncOn
-                  ? 'border-[var(--accent)]/40 bg-[var(--accent-tint)] text-[var(--accent)]'
-                  : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              {isAutoSyncOn ? (
-                <>
-                  <Pause strokeWidth={1.6} className="h-3 w-3" />
-                  <span className="font-mono tabular-nums">Auto {pollCountdownSec}s</span>
-                </>
-              ) : (
-                <>
-                  <Play strokeWidth={1.6} className="h-3 w-3" />
-                  <span>Manual</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onManualRefresh}
-              disabled={isRefreshing}
-              title="Refresh flags from FlagPlan (refresh=1)"
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)] disabled:opacity-50"
-            >
-              <RefreshCw
-                strokeWidth={1.5}
-                className={`h-3 w-3 ${isRefreshing ? 'animate-spin text-[var(--accent)]' : ''}`}
-              />
-              <span className="hidden md:inline">Refresh</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(true)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3 text-[11px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)]"
-            >
-              <SlidersHorizontal strokeWidth={1.5} className="h-3 w-3" />
-              <span className="tabular-nums">
-                Flags ({enabledCount}/{evaluations.length})
-              </span>
-              <ChevronUp strokeWidth={1.75} className="h-3 w-3" />
-            </button>
-          </div>
-        </div>
-      </div>
-
       {/* Expandable Live Flag Inspector & Persona Switcher Side Drawer */}
-      {drawerOpen && (
+      {isOpen && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-xs"
-          onClick={() => setDrawerOpen(false)}
+          onClick={() => onClose?.()}
           role="dialog"
           aria-modal="true"
           aria-label="FlagPlan live inspector drawer"
@@ -240,7 +104,7 @@ export default function FlagPlanDockAndDrawer({
               </div>
               <button
                 type="button"
-                onClick={() => setDrawerOpen(false)}
+                onClick={() => onClose?.()}
                 aria-label="Close FlagPlan inspector"
                 className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >

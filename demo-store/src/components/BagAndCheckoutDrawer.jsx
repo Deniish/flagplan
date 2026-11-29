@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { ProductThumbnail } from './ProductCard'
 import { Skeleton } from './Skeleton'
+import FlagHighlightBox from './FlagHighlightBox'
 import {
   formatMoney,
   formatCurrencyValue,
@@ -235,27 +236,35 @@ export default function BagAndCheckoutDrawer({
 
               {/* referral_program ON -> Credit preview toggle */}
               {isReferralOn && cart.length > 0 && (
-                <div className="flex items-center justify-between rounded-2xl border border-[var(--border-hairline)] bg-[var(--accent-tint)] px-4 py-3 text-[13px]">
-                  <div>
-                    <div className="font-semibold text-[var(--ink-primary)]">
-                      Creator referral credit ({useEurVat ? '€25' : '$25'})
+                <FlagHighlightBox
+                  flagName="referral_program"
+                  enabled={true}
+                  dense
+                  block
+                  tooltipSide="top-right"
+                >
+                  <div className="flex w-full items-center justify-between rounded-2xl border border-[var(--border-hairline)] bg-[var(--accent-tint)] px-4 py-3 text-[13px]">
+                    <div>
+                      <div className="font-semibold text-[var(--ink-primary)]">
+                        Creator referral credit ({useEurVat ? '€25' : '$25'})
+                      </div>
+                      <div className="font-mono text-[11px] text-[var(--ink-secondary)]">
+                        Code {referralCode}
+                      </div>
                     </div>
-                    <div className="font-mono text-[11px] text-[var(--ink-secondary)]">
-                      Code {referralCode}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={onToggleReferralCredit}
+                      className={`rounded-full px-3 py-1 text-[12px] font-semibold transition-colors ${
+                        applyReferralCredit
+                          ? 'bg-[var(--sem-on)] text-white'
+                          : 'border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      {applyReferralCredit ? 'Applied' : 'Apply'}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onToggleReferralCredit}
-                    className={`rounded-full px-3 py-1 text-[12px] font-semibold transition-colors ${
-                      applyReferralCredit
-                        ? 'bg-[var(--sem-on)] text-white'
-                        : 'border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]'
-                    }`}
-                  >
-                    {applyReferralCredit ? 'Applied' : 'Apply'}
-                  </button>
-                </div>
+                </FlagHighlightBox>
               )}
 
               {/* ai_recommendations ON -> Companion Upsells */}
@@ -268,107 +277,130 @@ export default function BagAndCheckoutDrawer({
               ) : (
                 isAiRecommendationsOn &&
                 upsells.length > 0 && (
-                  <div className="border-t border-[var(--border-hairline)] pt-5">
-                    <div className="mb-3 flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink-secondary)]">
-                      <Sparkles strokeWidth={1.5} className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      <span>Recommended additions for your setup</span>
-                    </div>
-                    <div className="space-y-2.5">
-                      {upsells.map(({ product, reason }) => (
-                        <div
-                          key={product.id}
-                          className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-image-stage)] p-1.5">
-                              <ProductThumbnail product={product} className="h-full w-full" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
-                                {product.name}
-                              </div>
-                              <div className="truncate text-[11px] text-[var(--ink-tertiary)]">
-                                {reason}
-                              </div>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => onAddToBag(product)}
-                            className="shrink-0 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1 text-[12px] font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--bg-hover)]"
+                  <FlagHighlightBox
+                    flagName="ai_recommendations"
+                    enabled={true}
+                    dense
+                    block
+                    tooltipSide="top-right"
+                  >
+                    <div className="w-full border-t border-[var(--border-hairline)] pt-4">
+                      <div className="mb-3 flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink-secondary)]">
+                        <Sparkles strokeWidth={1.5} className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Recommended additions for your setup</span>
+                      </div>
+                      <div className="space-y-2.5">
+                        {upsells.map(({ product, reason }) => (
+                          <div
+                            key={product.id}
+                            className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
                           >
-                            + {formatMoney(product.priceUsd, { useEurVat })}
-                          </button>
-                        </div>
-                      ))}
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-image-stage)] p-1.5">
+                                <ProductThumbnail product={product} className="h-full w-full" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
+                                  {product.name}
+                                </div>
+                                <div className="truncate text-[11px] text-[var(--ink-tertiary)]">
+                                  {reason}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onAddToBag(product)}
+                              className="shrink-0 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1 text-[12px] font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--bg-hover)]"
+                            >
+                              + {formatMoney(product.priceUsd, { useEurVat })}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  </FlagHighlightBox>
                 )
               )}
             </div>
           ) : isNewCheckoutOn ? (
             /* new_checkout: ON -> Single-Page Express Checkout */
-            <div className="space-y-4">
-              <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-tint)] px-3.5 py-2.5 text-[12px] text-[var(--ink-primary)]">
-                Single-Page Express Checkout enabled via{' '}
-                <code className="font-mono font-semibold">new_checkout</code>. All details unified in one pass.
-              </div>
-
-              <div className="space-y-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
-                <div className="text-[12px] font-semibold uppercase tracking-wide text-[var(--ink-tertiary)]">
-                  Shipping destination
-                </div>
-                <input
-                  type="text"
-                  value={defaultName}
-                  onChange={(e) => setShippingName(e.target.value)}
-                  placeholder="Recipient full name"
-                  className="atelier-input min-h-[40px] w-full px-3 text-[13px]"
-                />
-                <input
-                  type="text"
-                  value={defaultCity}
-                  onChange={(e) => setShippingCity(e.target.value)}
-                  placeholder="City & Country"
-                  className="atelier-input min-h-[40px] w-full px-3 text-[13px]"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
-                  <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-[var(--ink-tertiary)]">
-                    <CreditCard strokeWidth={1.5} className="h-3.5 w-3.5" />
-                    Payment
-                  </div>
-                  <select
-                    value={paymentMethod}
-                    onChange={(e) => setPaymentMethod(e.target.value)}
-                    className="atelier-input min-h-[38px] w-full px-2.5 text-[12px]"
-                  >
-                    <option value="card_ending_4242">Visa ending in 4242</option>
-                    <option value="express_pay">Instant Studio Pay</option>
-                    <option value="wire_invoice">Corporate Invoice</option>
-                  </select>
+            <FlagHighlightBox
+              flagName="new_checkout"
+              enabled={true}
+              dense
+              block
+              tooltipSide="top-right"
+            >
+              <div className="space-y-4">
+                <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-tint)] px-3.5 py-2.5 text-[12px] text-[var(--ink-primary)]">
+                  Single-Page Express Checkout enabled via{' '}
+                  <code className="font-mono font-semibold">new_checkout</code>. All details unified in one pass.
                 </div>
 
-                <div className="space-y-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
-                  <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-[var(--ink-tertiary)]">
-                    <Tag strokeWidth={1.5} className="h-3.5 w-3.5" />
-                    Promo Code
+                <div className="space-y-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+                  <div className="text-[12px] font-semibold uppercase tracking-wide text-[var(--ink-tertiary)]">
+                    Shipping destination
                   </div>
                   <input
                     type="text"
-                    value={promoCode}
-                    onChange={(e) => setPromoCode(e.target.value)}
-                    placeholder={isReferralOn ? referralCode : 'Optional code'}
-                    className="atelier-input min-h-[38px] w-full px-2.5 font-mono text-[12px]"
+                    value={defaultName}
+                    onChange={(e) => setShippingName(e.target.value)}
+                    placeholder="Recipient full name"
+                    className="atelier-input min-h-[40px] w-full px-3 text-[13px]"
+                  />
+                  <input
+                    type="text"
+                    value={defaultCity}
+                    onChange={(e) => setShippingCity(e.target.value)}
+                    placeholder="City & Country"
+                    className="atelier-input min-h-[40px] w-full px-3 text-[13px]"
                   />
                 </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-[var(--ink-tertiary)]">
+                      <CreditCard strokeWidth={1.5} className="h-3.5 w-3.5" />
+                      Payment
+                    </div>
+                    <select
+                      value={paymentMethod}
+                      onChange={(e) => setPaymentMethod(e.target.value)}
+                      className="atelier-input min-h-[38px] w-full px-2.5 text-[12px]"
+                    >
+                      <option value="card_ending_4242">Visa ending in 4242</option>
+                      <option value="express_pay">Instant Studio Pay</option>
+                      <option value="wire_invoice">Corporate Invoice</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-[var(--ink-tertiary)]">
+                      <Tag strokeWidth={1.5} className="h-3.5 w-3.5" />
+                      Promo Code
+                    </div>
+                    <input
+                      type="text"
+                      value={promoCode}
+                      onChange={(e) => setPromoCode(e.target.value)}
+                      placeholder={isReferralOn ? referralCode : 'Optional code'}
+                      className="atelier-input min-h-[38px] w-full px-2.5 font-mono text-[12px]"
+                    />
+                  </div>
+                </div>
               </div>
-            </div>
+            </FlagHighlightBox>
           ) : (
             /* new_checkout: OFF -> Classic 3-Step Multi-Stage Checkout */
-            <div className="space-y-5">
+            <FlagHighlightBox
+              flagName="new_checkout"
+              enabled={false}
+              dense
+              block
+              tooltipSide="top-right"
+            >
+              <div className="space-y-5">
               <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-medium">
                 {[
                   { n: 1, label: '1. Shipping' },
@@ -446,6 +478,7 @@ export default function BagAndCheckoutDrawer({
                 </div>
               )}
             </div>
+            </FlagHighlightBox>
           )}
         </div>
 
@@ -482,19 +515,27 @@ export default function BagAndCheckoutDrawer({
             </div>
 
             {stage === 'bag' ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setStage('checkout')
-                  setClassicStep(1)
-                }}
-                className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-6 text-[14px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)]"
+              <FlagHighlightBox
+                flagName="new_checkout"
+                enabled={isNewCheckoutOn}
+                dense
+                block
+                tooltipSide="top"
               >
-                <span>
-                  {isNewCheckoutOn ? 'Express Checkout' : 'Proceed to Checkout'}
-                </span>
-                <ArrowRight strokeWidth={1.75} className="h-4 w-4" />
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStage('checkout')
+                    setClassicStep(1)
+                  }}
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-6 text-[14px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)]"
+                >
+                  <span>
+                    {isNewCheckoutOn ? 'Express Checkout' : 'Proceed to Checkout'}
+                  </span>
+                  <ArrowRight strokeWidth={1.75} className="h-4 w-4" />
+                </button>
+              </FlagHighlightBox>
             ) : isNewCheckoutOn ? (
               <div className="flex gap-2.5">
                 <button

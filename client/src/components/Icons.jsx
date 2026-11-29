@@ -25,6 +25,18 @@ import {
   Moon,
   GripVertical,
   RotateCcw,
+  LogOut,
+  ChevronDown,
+  Building2,
+  Mail,
+  Eye,
+  EyeOff,
+  Pencil,
+  ExternalLink,
+  Key,
+  UserPlus,
+  Trash2,
+  Home,
 } from 'lucide-react'
 
 const SW = 1.5
@@ -55,3 +67,15 @@ export const IconSun = (props) => <Sun strokeWidth={SW} {...props} />
 export const IconMoon = (props) => <Moon strokeWidth={SW} {...props} />
 export const IconGrip = (props) => <GripVertical strokeWidth={SW} {...props} />
 export const IconReset = (props) => <RotateCcw strokeWidth={SW} {...props} />
+export const IconLogOut = (props) => <LogOut strokeWidth={SW} {...props} />
+export const IconChevronDown = (props) => <ChevronDown strokeWidth={SW} {...props} />
+export const IconBuilding = (props) => <Building2 strokeWidth={SW} {...props} />
+export const IconMail = (props) => <Mail strokeWidth={SW} {...props} />
+export const IconEye = (props) => <Eye strokeWidth={SW} {...props} />
+export const IconEyeOff = (props) => <EyeOff strokeWidth={SW} {...props} />
+export const IconPencil = (props) => <Pencil strokeWidth={SW} {...props} />
+export const IconExternalLink = (props) => <ExternalLink strokeWidth={SW} {...props} />
+export const IconKey = (props) => <Key strokeWidth={SW} {...props} />
+export const IconUserPlus = (props) => <UserPlus strokeWidth={SW} {...props} />
+export const IconTrash = (props) => <Trash2 strokeWidth={SW} {...props} />
+export const IconHome = (props) => <Home strokeWidth={SW} {...props} />

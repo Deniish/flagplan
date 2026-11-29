@@ -1,11 +1,27 @@
-// Thin Management API client. Server-side only: the token must never reach the browser.
+import crypto from 'node:crypto'
+import { getRequestContext } from './cryptoVault.js'
+import { STARTER_FLAGS, STARTER_SEGMENTS } from './starterDefaults.js'
+
+// Thin Management API client. Server-side only: tokens never reach the browser bundle.
 function getBaseUrl() {
-  return process.env.FLAGSMITH_API_URL || 'https://api.flagsmith.com/api/v1'
+  const ctx = getRequestContext()
+  const raw = ctx?.flagsmithApiUrl || process.env.FLAGSMITH_API_URL || 'https://api.flagsmith.com/api/v1'
+  return raw.replace(/\/$/, '')
+}
+
+function getToken() {
+  const ctx = getRequestContext()
+  return ctx?.flagsmithToken || process.env.FLAGSMITH_MANAGEMENT_TOKEN
+}
+
+function getWantedProjectName() {
+  const ctx = getRequestContext()
+  return ctx?.projectName || process.env.FLAGSMITH_PROJECT_NAME
 }
 
 async function call(method, path, body) {
-  const token = process.env.FLAGSMITH_MANAGEMENT_TOKEN
-  if (!token) throw new Error('FLAGSMITH_MANAGEMENT_TOKEN is missing. Add it to server/.env')
+  const token = getToken()
+  if (!token) throw new Error('FLAGSMITH_MANAGEMENT_TOKEN is missing. Register credentials or configure server/.env')
   const res = await fetch(`${getBaseUrl()}${path}`, {
     method,
     headers: { Authorization: `Api-Key ${token}`, 'Content-Type': 'application/json' },
@@ -30,7 +46,7 @@ export const items = (data) => (Array.isArray(data) ? data : data.results ?? [])
 
 export async function getProject() {
   const projects = items(await get('/projects/'))
-  const wanted = process.env.FLAGSMITH_PROJECT_NAME
+  const wanted = getWantedProjectName()
   const project = wanted ? projects.find((p) => p.name === wanted) : projects[0]
   if (!project) {
     throw new Error(
@@ -38,6 +54,59 @@ export async function getProject() {
     )
   }
   return project
+}
+
+/**
+ * Finds an existing project by name or creates it in the token's first Flagsmith organisation.
+ * Optionally seeds starter demo flags & segments when creating a fresh project.
+ */
+export async function createOrGetProject({ name, seedStarter = false }) {
+  const cleanName = String(name || '').trim()
+  if (!cleanName) {
+    const err = new Error('Flagsmith project name is required.')
+    err.statusCode = 400
+    throw err
+  }
+
+  const projects = items(await get('/projects/'))
+  const existing = projects.find((p) => p.name === cleanName)
+  if (existing) {
+    return { project: existing, created: false, seeded: false }
+  }
+
+  const orgs = items(await get('/organisations/'))
+  const org = orgs[0]
+  if (!org) {
+    const err = new Error('No Flagsmith organisation found for this management API key.')
+    err.statusCode = 400
+    throw err
+  }
+
+  const created = await post('/projects/', {
+    name: cleanName,
+    organisation: org.id,
+  })
+
+  if (seedStarter && created?.id) {
+    for (const f of STARTER_FLAGS) {
+      await post(`/projects/${created.id}/features/`, {
+        name: f.name,
+        description: f.description,
+        default_enabled: false,
+      }).catch(() => {})
+    }
+    for (const s of STARTER_SEGMENTS) {
+      await post(`/projects/${created.id}/segments/`, {
+        name: s.name,
+        description: s.description,
+        project: created.id,
+        rules: s.rules,
+      }).catch(() => {})
+    }
+  }
+
+  invalidateProjectCache()
+  return { project: created, created: true, seeded: Boolean(seedStarter) }
 }
 
 export async function summarise() {
@@ -55,13 +124,19 @@ export async function summarise() {
   }
 }
 
-let projectCache = null
-let projectCacheTime = 0
+const projectCacheMap = new Map()
 const CACHE_TTL_MS = 60_000
 
+function getCacheKey() {
+  return crypto
+    .createHash('sha256')
+    .update(`${getBaseUrl()}|${getToken() || ''}|${getWantedProjectName() || ''}`)
+    .digest('hex')
+    .slice(0, 20)
+}
+
 export function invalidateProjectCache() {
-  projectCache = null
-  projectCacheTime = 0
+  projectCacheMap.delete(getCacheKey())
 }
 
 /**
@@ -110,7 +185,53 @@ function parseEnvironmentDocument(doc, segmentsById) {
 }
 
 /**
+ * Fetches current project owner & organisation details from Flagsmith Management API.
+ * Fails open to fallback project info for mock or restricted tokens.
+ */
+async function getProjectOwnerInfo(project) {
+  const fallback = {
+    name: project?.name || 'Project Owner',
+    email: '',
+    role: 'Project Owner',
+    organisationName: '',
+  }
+
+  try {
+    const [orgRes, orgUsersRes, permRes] = await Promise.allSettled([
+      get('/organisations/'),
+      project?.organisation ? get(`/organisations/${project.organisation}/users/`) : Promise.resolve([]),
+      project?.id ? get(`/projects/${project.id}/user-permissions/`) : Promise.resolve([]),
+    ])
+
+    const orgs = orgRes.status === 'fulfilled' ? items(orgRes.value) : []
+    const org = orgs.find((o) => o.id === project?.organisation) || orgs[0] || null
+    const orgUsers = orgUsersRes.status === 'fulfilled' ? items(orgUsersRes.value) : []
+    const perms = permRes.status === 'fulfilled' ? items(permRes.value) : []
+
+    const adminPerm = perms.find((p) => p?.admin && p?.user) || perms.find((p) => p?.user)
+    const adminOrgUser =
+      orgUsers.find((u) => String(u?.role || '').toUpperCase() === 'ADMIN') || orgUsers[0]
+
+    const userObj = adminPerm?.user || adminOrgUser || null
+    const fullName = [userObj?.first_name, userObj?.last_name].filter(Boolean).join(' ').trim()
+    const matchingOrgMember = userObj?.email
+      ? orgUsers.find((u) => String(u?.email || '').toLowerCase() === userObj.email.toLowerCase())
+      : adminOrgUser
+
+    return {
+      name: fullName || userObj?.email || fallback.name,
+      email: userObj?.email || '',
+      role: matchingOrgMember?.role || (adminPerm?.admin ? 'ADMIN' : 'Project Owner'),
+      organisationName: org?.name || '',
+    }
+  } catch {
+    return fallback
+  }
+}
+
+/**
  * Fetches the entire project snapshot:
+ * - project & owner metadata
  * - environments
  * - features
  * - segments with rules
@@ -119,15 +240,18 @@ function parseEnvironmentDocument(doc, segmentsById) {
  * Uses a 60s in-memory cache so UI switching and FlagTrace lookups are instant.
  */
 export async function getFullProjectData(forceRefresh = false) {
-  if (!forceRefresh && projectCache && Date.now() - projectCacheTime < CACHE_TTL_MS) {
-    return projectCache
+  const cacheKey = getCacheKey()
+  const cached = projectCacheMap.get(cacheKey)
+  if (!forceRefresh && cached && Date.now() - cached.time < CACHE_TTL_MS) {
+    return cached.data
   }
 
   const project = await getProject()
-  const [envData, featureData, segmentData] = await Promise.all([
+  const [envData, featureData, segmentData, owner] = await Promise.all([
     get(`/environments/?project=${project.id}`),
     get(`/projects/${project.id}/features/`),
     get(`/projects/${project.id}/segments/`),
+    getProjectOwnerInfo(project),
   ])
 
   const environments = items(envData)
@@ -199,16 +323,18 @@ export async function getFullProjectData(forceRefresh = false) {
     envSegmentOverrides[entry.apiKey] = entry.overridesByFeature
   }
 
-  projectCache = {
+  const snapshot = {
     project,
+    owner,
     environments,
     features,
     segments,
     envFeatureStates,
     envSegmentOverrides,
   }
-  projectCacheTime = Date.now()
-  return projectCache
+  if (projectCacheMap.size > 50) projectCacheMap.clear()
+  projectCacheMap.set(cacheKey, { data: snapshot, time: Date.now() })
+  return snapshot
 }
 
 /**

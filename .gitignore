@@ -5,5 +5,5 @@ node_modules
 !.env-example
 dist
 server/data
-data
+/data
 *.log

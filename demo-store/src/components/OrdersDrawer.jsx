@@ -2,6 +2,7 @@ import { X, RotateCcw, ReceiptText, CheckCircle2 } from 'lucide-react'
 import { formatMoney, getPastOrdersForUser } from '../data/catalog'
 import { ProductThumbnail } from './ProductCard'
 import { Skeleton } from './Skeleton'
+import FlagHighlightBox from './FlagHighlightBox'
 
 export default function OrdersDrawer({
   isOpen,
@@ -72,12 +73,19 @@ export default function OrdersDrawer({
           ) : (
             <>
               {!isOneClickReorderOn && (
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[12px] text-[var(--ink-secondary)]">
-                  <span className="font-mono font-semibold text-[var(--ink-primary)]">
-                    one_click_reorder
-                  </span>{' '}
-                  is OFF &mdash; showing standard receipt view without instant Buy Again controls.
-                </div>
+                <FlagHighlightBox
+                  flagName="one_click_reorder"
+                  enabled={false}
+                  block
+                  tooltipSide="top-right"
+                >
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[12px] text-[var(--ink-secondary)]">
+                    <span className="font-mono font-semibold text-[var(--ink-primary)]">
+                      one_click_reorder
+                    </span>{' '}
+                    is OFF &mdash; showing standard receipt view without instant Buy Again controls.
+                  </div>
+                </FlagHighlightBox>
               )}
 
               {orders.map((order) => {
@@ -132,14 +140,21 @@ export default function OrdersDrawer({
                       </div>
 
                       {isOneClickReorderOn && (
-                        <button
-                          type="button"
-                          onClick={() => onOneClickReorder(order)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-[12px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)]"
+                        <FlagHighlightBox
+                          flagName="one_click_reorder"
+                          enabled={true}
+                          dense
+                          tooltipSide="top"
                         >
-                          <RotateCcw strokeWidth={1.75} className="h-3.5 w-3.5" />
-                          Buy Again
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => onOneClickReorder(order)}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-[12px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)]"
+                          >
+                            <RotateCcw strokeWidth={1.75} className="h-3.5 w-3.5" />
+                            Buy Again
+                          </button>
+                        </FlagHighlightBox>
                       )}
                     </div>
                   </div>

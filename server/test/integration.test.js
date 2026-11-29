@@ -15,6 +15,7 @@ function startMockFlagsmith() {
     prodSearchOverrideEnabled: true,
     versionsCreated: [],
     failAuth: false,
+    extraProjects: [],
   }
 
   const server = http.createServer((req, res) => {
@@ -32,15 +33,37 @@ function startMockFlagsmith() {
       res.setHeader('Content-Type', 'application/json')
 
       if (req.method === 'GET' && url === '/projects/') {
-        return res.end(JSON.stringify([{ id: 100, name: 'MockProject' }]))
+        return res.end(JSON.stringify([{ id: 100, name: 'MockProject', organisation: 99 }, ...state.extraProjects]))
+      }
+      if (req.method === 'GET' && url === '/organisations/') {
+        return res.end(JSON.stringify([{ id: 99, name: 'MockOrg' }]))
+      }
+      if (req.method === 'POST' && url === '/projects/') {
+        const created = { id: 101, name: jsonBody.name, organisation: jsonBody.organisation || 99 }
+        state.extraProjects.push(created)
+        res.statusCode = 201
+        return res.end(JSON.stringify(created))
       }
       if (req.method === 'GET' && url === '/environments/') {
+        const is101 = req.url.includes('project=101')
+        if (is101) {
+          return res.end(JSON.stringify([{ id: 202, name: 'Development', api_key: 'env_101_dev', use_v2_feature_versioning: false }]))
+        }
         return res.end(
           JSON.stringify([
             { id: 200, name: 'Production', api_key: 'env_prod_key', use_v2_feature_versioning: true },
             { id: 201, name: 'Development', api_key: 'env_dev_key', use_v2_feature_versioning: false },
           ]),
         )
+      }
+      if (req.method === 'GET' && url === '/projects/101/features/') {
+        return res.end(JSON.stringify([]))
+      }
+      if (req.method === 'GET' && url === '/projects/101/segments/') {
+        return res.end(JSON.stringify([]))
+      }
+      if (req.method === 'GET' && url === '/environments/env_101_dev/document/') {
+        return res.end(JSON.stringify({ id: 202, api_key: 'env_101_dev', feature_states: [], project: { id: 101, segments: [] } }))
       }
       if (req.method === 'GET' && url === '/projects/100/features/') {
         return res.end(
@@ -469,6 +492,162 @@ describe('FlagPlan API integration (offline mock Flagsmith)', () => {
       }),
     })
     assert.equal(demoRes.status, 403)
+    await new Promise((r) => appServer.close(r))
+    appServer = null
+  })
+
+  it('handles user logout confirmation session state and login validation with Flagsmith username + ADMIN_PIN', async () => {
+    const initialRes = await fetch(`${baseUrl}/api/auth/session`)
+    assert.equal(initialRes.status, 200)
+    assert.equal((await initialRes.json()).authenticated, true)
+
+    const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST' })
+    assert.equal(logoutRes.status, 200)
+    const logoutCookie = logoutRes.headers.get('set-cookie') || ''
+    assert.ok(logoutCookie.includes('flagplan_session=logged_out'))
+    assert.ok(logoutCookie.includes('HttpOnly'))
+
+    const afterLogoutRes = await fetch(`${baseUrl}/api/auth/session`, {
+      headers: { Cookie: logoutCookie.split(';')[0] },
+    })
+    const afterLogoutBody = await afterLogoutRes.json()
+    assert.equal(afterLogoutBody.authenticated, false)
+    assert.equal(afterLogoutBody.explicitLogout, true)
+    assert.equal(afterLogoutBody.sessionEnded, true)
+
+    const blockedOverviewRes = await fetch(`${baseUrl}/api/flagsmith/overview`, {
+      headers: { Cookie: logoutCookie.split(';')[0] },
+    })
+    assert.equal(blockedOverviewRes.status, 401)
+    assert.equal((await blockedOverviewRes.json()).code, 'SESSION_ENDED')
+
+    const blockedTraceRes = await fetch(`${baseUrl}/api/trace`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: logoutCookie.split(';')[0],
+      },
+      body: JSON.stringify({ userId: 'usr_0001' }),
+    })
+    assert.equal(blockedTraceRes.status, 401)
+
+    const badUserRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'wrong_user', adminPin: 'pin-9999' }),
+    })
+    assert.equal(badUserRes.status, 401)
+
+    const badPinRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'MockProject', adminPin: 'wrong-pin' }),
+    })
+    assert.equal(badPinRes.status, 401)
+
+    const okLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'MockProject', adminPin: 'pin-9999' }),
+    })
+    assert.equal(okLoginRes.status, 200)
+    const loginCookie = okLoginRes.headers.get('set-cookie') || ''
+    assert.ok(loginCookie.includes('HttpOnly'))
+
+    const sessionOkRes = await fetch(`${baseUrl}/api/auth/session`, {
+      headers: { Cookie: loginCookie.split(';')[0] },
+    })
+    assert.equal((await sessionOkRes.json()).authenticated, true)
+
+    const restoredOverviewRes = await fetch(`${baseUrl}/api/flagsmith/overview`, {
+      headers: { Cookie: loginCookie.split(';')[0] },
+    })
+    assert.equal(restoredOverviewRes.status, 200)
+
+    await new Promise((r) => appServer.close(r))
+    appServer = null
+  })
+
+  it('encrypts BYOK registration in AES-256-GCM HttpOnly vault cookie, auto-creates project, enforces DEMO_MODE, and clears vault', async () => {
+    // Reject mismatched Admin PINs
+    const mismatchRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        flagsmithToken: 'test-token-1234',
+        flagsmithApiUrl: mockUrl,
+        projectName: 'AutoCreatedProj',
+        geminiKey: '',
+        adminPin: '4321',
+        confirmAdminPin: '9999',
+        demoMode: true,
+        host: '127.0.0.1',
+        port: 8787,
+      }),
+    })
+    assert.equal(mismatchRes.status, 400)
+
+    // Register with new project name -> auto-creates in Flagsmith + sets HttpOnly encrypted cookies
+    const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        flagsmithToken: 'test-token-1234',
+        flagsmithApiUrl: mockUrl,
+        projectName: 'AutoCreatedProj',
+        geminiKey: '',
+        adminPin: '4321',
+        confirmAdminPin: '4321',
+        demoMode: true,
+        host: '127.0.0.1',
+        port: 8787,
+      }),
+    })
+    assert.equal(regRes.status, 201)
+    const regData = await regRes.json()
+    assert.equal(regData.projectCreated, true)
+    assert.equal(regData.project.name, 'AutoCreatedProj')
+    assert.equal(JSON.stringify(regData).includes('test-token-1234'), false)
+
+    const setCookies = regRes.headers.getSetCookie ? regRes.headers.getSetCookie() : []
+    assert.ok(setCookies.some((c) => c.startsWith('flagplan_vault=') && c.includes('HttpOnly')))
+    const cookieHeader = setCookies.map((c) => c.split(';')[0]).join('; ')
+
+    // Proxy uses decrypted AES-256-GCM vault cookie per request
+    const ovRes = await fetch(`${baseUrl}/api/flagsmith/overview`, { headers: { Cookie: cookieHeader } })
+    assert.equal(ovRes.status, 200)
+    const ovBody = await ovRes.json()
+    assert.equal(ovBody.project.name, 'AutoCreatedProj')
+    assert.equal(ovBody.demoMode, true)
+
+    // Vault demoMode: true blocks writes even though env DEMO_MODE=false
+    const blockedRes = await fetch(`${baseUrl}/api/proposals`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({
+        envApiKey: 'env_101_dev',
+        featureId: 301,
+        change: {
+          type: 'ENV_DEFAULT',
+          featureId: 301,
+          envApiKey: 'env_101_dev',
+          enabled: true,
+          segmentId: null,
+          rolloutPercentage: 100,
+        },
+      }),
+    })
+    assert.equal(blockedRes.status, 403)
+
+    // Clear vault wipes encrypted cookie
+    const clearRes = await fetch(`${baseUrl}/api/auth/clear-vault`, {
+      method: 'POST',
+      headers: { Cookie: cookieHeader },
+    })
+    assert.equal(clearRes.status, 200)
+    const clearBody = await clearRes.json()
+    assert.equal(clearBody.hasVault, false)
+
     await new Promise((r) => appServer.close(r))
     appServer = null
   })

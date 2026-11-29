@@ -3,6 +3,7 @@
 // Reads GEMINI_API_KEY strictly from server environment (.env); never exposed to client.
 // Treats all user prompts and Flagsmith descriptions as untrusted input.
 import { GoogleGenAI } from '@google/genai'
+import { getRequestContext } from './cryptoVault.js'
 
 const MODEL = 'gemini-3.5-flash-lite'
 
@@ -10,7 +11,8 @@ let cachedClient = null
 let cachedKey = null
 
 function getGenAIClient() {
-  const apiKey = process.env.GEMINI_API_KEY
+  const ctx = getRequestContext()
+  const apiKey = ctx?.geminiKey !== undefined ? ctx.geminiKey : process.env.GEMINI_API_KEY
   if (!apiKey) return null
   if (!cachedClient || cachedKey !== apiKey) {
     cachedClient = new GoogleGenAI({ apiKey })

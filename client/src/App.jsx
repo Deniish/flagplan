@@ -11,6 +11,11 @@ import ToggleWarsModal from './components/ToggleWarsModal'
 import { ResizeSplitter, WorkspaceColumns } from './components/WorkspaceLayout'
 import { useWorkspaceLayout } from './hooks/useWorkspaceLayout'
 import ApplyModal from './components/ApplyModal'
+import UserMenu, { LogoutConfirmModal } from './components/UserMenu'
+import HomeLoginView from './components/HomeLoginView'
+import RegisterView from './components/RegisterView'
+import LandingPage from './components/LandingPage'
+import { SignalLoader } from './components/SignalGlyph'
 import ToastContainer from './components/Toast'
 import { Skeleton } from './components/Skeleton'
 import {
@@ -24,8 +29,18 @@ import {
   IconRefresh,
   IconLayers,
   IconFlag,
+  IconExternalLink,
 } from './components/Icons'
 
+const getDemoSiteUrl = () => {
+  if (import.meta.env.VITE_DEMO_SITE_URL) return import.meta.env.VITE_DEMO_SITE_URL
+  if (typeof window !== 'undefined' && window.location?.hostname === 'localhost') {
+    return 'http://localhost:5174/'
+  }
+  return 'http://127.0.0.1:5174/'
+}
+
+const DEMO_SITE_URL = getDemoSiteUrl()
 const DEFAULT_SIDEBAR_WIDTH = 224
 const PLAN_PANEL_IDS = ['ai-chat', 'matrix', 'configuration', 'segments', 'risk']
 const DEFAULT_PLAN_LAYOUT = {
@@ -44,6 +59,15 @@ export default function App() {
   const [isOverviewLoading, setIsOverviewLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [error, setError] = useState(null)
+
+  // Auth session & Home/Login/Register routing state
+  const [authState, setAuthState] = useState('checking') // 'checking' | 'authenticated' | 'logged_out'
+  const [sessionInfo, setSessionInfo] = useState(null)
+  const [pathname, setPathname] = useState(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/',
+  )
+  const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false)
+  const [isLoggingOut, setIsLoggingOut] = useState(false)
 
   // Theme & Toggle Wars Easter Egg state
   const [theme, setTheme] = useState(() => {
@@ -296,9 +320,151 @@ export default function App() {
     [addToast, findDefaultFeatureState],
   )
 
+  const navigateTo = useCallback((nextPath) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath)
+    }
+    setPathname(nextPath)
+  }, [])
+
   useEffect(() => {
-    fetchOverview(false)
-  }, [fetchOverview])
+    let active = true
+    const onPopState = () => {
+      setPathname(window.location.pathname)
+    }
+    window.addEventListener('popstate', onPopState)
+
+    fetch('/api/auth/session')
+      .then((res) => (res.ok ? res.json() : { authenticated: true }))
+      .then((data) => {
+        if (!active) return
+        setSessionInfo({
+          hasVault: Boolean(data.hasVault),
+          vaultExpiresAt: data.vaultExpiresAt || null,
+          projectNameHint: data.projectNameHint || '',
+        })
+        if (data.authenticated === false) {
+          setAuthState('logged_out')
+          if (window.location.pathname === '/dashboard') {
+            window.history.replaceState({}, '', '/login')
+            setPathname('/login')
+          }
+        } else {
+          setAuthState('authenticated')
+        }
+      })
+      .catch(() => {
+        if (active) setAuthState('authenticated')
+      })
+
+    return () => {
+      active = false
+      window.removeEventListener('popstate', onPopState)
+    }
+  }, [])
+
+  const currentPath = pathname.replace(/\/+$/, '') || '/'
+
+  useEffect(() => {
+    if (authState === 'authenticated' && currentPath === '/dashboard' && !hasOverviewRef.current) {
+      fetchOverview(false)
+    }
+  }, [authState, currentPath, fetchOverview])
+
+  const handleConfirmLogout = async () => {
+    setIsLoggingOut(true)
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' })
+    } catch {
+      // still clear client session cleanly
+    } finally {
+      hasOverviewRef.current = false
+      didInitProposedRef.current = false
+      setOverview(null)
+      setSimResults(null)
+      setAiReview(null)
+      setError(null)
+      setIsApplyModalOpen(false)
+      setIsCmdOpen(false)
+      setIsLogoutConfirmOpen(false)
+      setIsLoggingOut(false)
+      setAuthState('logged_out')
+      navigateTo('/')
+      addToast({
+        title: 'Logged out',
+        description: 'Ended FlagPlan session cleanly.',
+        type: 'info',
+      })
+    }
+  }
+
+  const handleLoginSuccess = () => {
+    hasOverviewRef.current = false
+    didInitProposedRef.current = false
+    selectedEnvKeyRef.current = ''
+    selectedFeatureIdRef.current = ''
+    setSelectedEnvKey('')
+    setSelectedFeatureId('')
+    setError(null)
+    setActiveTab('plan')
+    setAuthState('authenticated')
+    navigateTo('/dashboard')
+    addToast({
+      title: 'Signed in to FlagPlan',
+      description: 'Workspace unlocked.',
+      type: 'success',
+    })
+  }
+
+  const handleRegisterSuccess = (data) => {
+    hasOverviewRef.current = false
+    didInitProposedRef.current = false
+    selectedEnvKeyRef.current = ''
+    selectedFeatureIdRef.current = ''
+    setSelectedEnvKey('')
+    setSelectedFeatureId('')
+    setOverview(null)
+    setSimResults(null)
+    setAiReview(null)
+    setError(null)
+    setActiveTab('plan')
+    setSessionInfo({
+      hasVault: true,
+      vaultExpiresAt: data?.vaultExpiresAt || null,
+      projectNameHint: data?.project?.name || '',
+    })
+    setAuthState('authenticated')
+    navigateTo('/dashboard')
+    addToast({
+      title: data?.projectCreated ? 'Created Flagsmith project' : 'Encrypted workspace ready',
+      description: data?.project?.name
+        ? `Connected "${data.project.name}" via AES-256-GCM HttpOnly cookie (24h TTL).`
+        : 'Encrypted session active.',
+      type: 'success',
+    })
+  }
+
+  const handleClearVault = async () => {
+    try {
+      await fetch('/api/auth/clear-vault', { method: 'POST' })
+    } finally {
+      hasOverviewRef.current = false
+      didInitProposedRef.current = false
+      selectedEnvKeyRef.current = ''
+      selectedFeatureIdRef.current = ''
+      setOverview(null)
+      setSimResults(null)
+      setAiReview(null)
+      setSessionInfo({ hasVault: false, vaultExpiresAt: null, projectNameHint: '' })
+      setAuthState('logged_out')
+      navigateTo('/login')
+      addToast({
+        title: 'Cleared stored API keys',
+        description: 'Encrypted session cookie wiped.',
+        type: 'info',
+      })
+    }
+  }
 
   const currentEnv = useMemo(() => {
     if (!overview?.environments) return null
@@ -1104,6 +1270,62 @@ export default function App() {
     return null
   }
 
+  if (authState === 'checking') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
+        <SignalLoader label="Checking session…" />
+      </div>
+    )
+  }
+
+  if (currentPath === '/') {
+    return (
+      <>
+        <LandingPage
+          isLoggedIn={authState === 'authenticated'}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onNavigate={navigateTo}
+        />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    )
+  }
+
+  if (currentPath === '/register') {
+    return (
+      <>
+        <RegisterView
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onGoToHome={() => navigateTo('/')}
+          onGoToLogin={() => navigateTo('/login')}
+          onRegisterSuccess={handleRegisterSuccess}
+        />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    )
+  }
+
+  if (authState === 'logged_out' || currentPath === '/home' || currentPath === '/login') {
+    return (
+      <>
+        <HomeLoginView
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          isAlreadySignedIn={authState === 'authenticated'}
+          sessionInfo={sessionInfo}
+          onGoToHome={() => navigateTo('/')}
+          onGoToWorkspace={() => navigateTo('/dashboard')}
+          onGoToRegister={() => navigateTo('/register')}
+          onClearVault={handleClearVault}
+          onLoginSuccess={handleLoginSuccess}
+        />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    )
+  }
+
   if (error) {
     return (
       <div className="mx-auto max-w-lg px-6 py-20 text-center">
@@ -1129,22 +1351,15 @@ export default function App() {
       {/* Translucent macOS Left Sidebar (Resizable) */}
       <aside
         style={{ width: `${sidebarWidth}px` }}
-        className="mac-chrome sticky top-0 hidden h-screen shrink-0 flex-col justify-between border-r border-[var(--border-hairline)] p-4 lg:flex"
+        className="mac-chrome sticky top-0 z-40 hidden h-screen shrink-0 flex-col justify-between border-r border-[var(--border-hairline)] p-4 lg:flex"
       >
         <div className="space-y-6">
-          <div className="flex items-center gap-2.5 px-2 pt-1">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent)] text-white shadow-xs">
-              <IconFlag className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
-                FlagPlan
-              </div>
-              <div className="truncate text-[11px] text-[var(--text-tertiary)]">
-                {overview?.project?.name || 'Connecting…'}
-              </div>
-            </div>
-          </div>
+          <UserMenu
+            project={overview?.project}
+            owner={overview?.owner}
+            onRequestLogout={() => setIsLogoutConfirmOpen(true)}
+            variant="sidebar"
+          />
 
           <nav className="space-y-1" aria-label="Main navigation">
             {[
@@ -1181,31 +1396,44 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3 text-[12px]">
-          <button
-            type="button"
-            onClick={() => setIsCmdOpen(true)}
-            title="Search commands (Ctrl+K or Cmd+K)"
-            className="flex min-h-[38px] w-full items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 text-[12px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+        <div className="space-y-2.5">
+          <a
+            href={DEMO_SITE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open Demo Site in a new tab (http://127.0.0.1:5174/)"
+            className="flex min-h-[40px] w-full items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-200 hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
           >
-            <span className="flex items-center gap-1.5">
-              <IconCommand className="h-3.5 w-3.5" />
-              Search
-            </span>
-            <kbd className="font-mono text-[10px] text-[var(--text-tertiary)]">Ctrl+K / ⌘K</kbd>
-          </button>
-          <div className="flex items-center justify-between px-2 text-[var(--text-secondary)]">
-            <span>Status</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--sem-on-text)]">
-              <span className="h-2 w-2 rounded-full bg-[#30d158]" />
-              {overview?.demoMode ? 'Demo' : 'Live'}
-            </span>
-          </div>
-          <div className="flex items-center justify-between px-2 text-[var(--text-tertiary)] tabular-nums">
-            <span>Active flags</span>
-            <span>
-              {activeFlagsCount}/{overview?.features?.length || 0}
-            </span>
+            <span>Demo Site</span>
+            <IconExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+          </a>
+
+          <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3 text-[12px]">
+            <button
+              type="button"
+              onClick={() => setIsCmdOpen(true)}
+              title="Search commands (Ctrl+K or Cmd+K)"
+              className="flex min-h-[38px] w-full items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 text-[12px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+            >
+              <span className="flex items-center gap-1.5">
+                <IconCommand className="h-3.5 w-3.5" />
+                Search
+              </span>
+              <kbd className="font-mono text-[10px] text-[var(--text-tertiary)]">Ctrl+K / ⌘K</kbd>
+            </button>
+            <div className="flex items-center justify-between px-2 text-[var(--text-secondary)]">
+              <span>Status</span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--sem-on-text)]">
+                <span className="h-2 w-2 rounded-full bg-[#30d158]" />
+                {overview?.demoMode ? 'Demo' : 'Live'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between px-2 text-[var(--text-tertiary)] tabular-nums">
+              <span>Active flags</span>
+              <span>
+                {activeFlagsCount}/{overview?.features?.length || 0}
+              </span>
+            </div>
           </div>
         </div>
       </aside>
@@ -1223,7 +1451,7 @@ export default function App() {
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Translucent Top Toolbar */}
-        <header className="mac-chrome sticky top-0 z-30 border-b border-[var(--border-hairline)]">
+        <header className="mac-chrome sticky top-0 z-40 border-b border-[var(--border-hairline)]">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-3">
             <div className="flex items-center gap-4">
               <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.02em] text-[var(--text-primary)]">
@@ -1231,27 +1459,39 @@ export default function App() {
               </h1>
 
               {/* Mobile Segmented Control */}
-              <nav className="flex rounded-lg bg-[var(--bg-panel-subtle)] p-0.5 text-[12px] font-medium lg:hidden">
-                {[
-                  { id: 'plan', label: 'Plan' },
-                  { id: 'trace', label: 'Trace' },
-                  { id: 'drift', label: 'Drift' },
-                  { id: 'activity', label: 'Activity' },
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`rounded-md px-3 py-1.5 transition-all ${
-                      activeTab === tab.id
-                        ? 'bg-[var(--bg-panel)] font-semibold text-[var(--text-primary)] shadow-2xs'
-                        : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </nav>
+              <div className="flex items-center gap-2 lg:hidden">
+                <nav className="flex rounded-lg bg-[var(--bg-panel-subtle)] p-0.5 text-[12px] font-medium">
+                  {[
+                    { id: 'plan', label: 'Plan' },
+                    { id: 'trace', label: 'Trace' },
+                    { id: 'drift', label: 'Drift' },
+                    { id: 'activity', label: 'Activity' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`rounded-md px-3 py-1.5 transition-all ${
+                        activeTab === tab.id
+                          ? 'bg-[var(--bg-panel)] font-semibold text-[var(--text-primary)] shadow-2xs'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </nav>
+                <a
+                  href={DEMO_SITE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open Demo Site in a new tab"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <span>Demo Site</span>
+                  <IconExternalLink className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                </a>
+              </div>
             </div>
 
             {/* Toolbar Pickers & Theme Toggle */}
@@ -1330,6 +1570,15 @@ export default function App() {
                 isToggleWarsSkin={isToggleWarsSkin}
                 onOpenEasterEgg={() => setIsToggleWarsModalOpen(true)}
               />
+
+              <div className="lg:hidden">
+                <UserMenu
+                  project={overview?.project}
+                  owner={overview?.owner}
+                  onRequestLogout={() => setIsLogoutConfirmOpen(true)}
+                  variant="compact"
+                />
+              </div>
             </div>
           </div>
         </header>
@@ -1421,6 +1670,14 @@ export default function App() {
         onToggleTheme={handleToggleTheme}
         isToggleWarsSkin={isToggleWarsSkin}
         onSetToggleWarsSkin={handleSetToggleWarsSkin}
+      />
+
+      <LogoutConfirmModal
+        isOpen={isLogoutConfirmOpen}
+        projectName={overview?.project?.name}
+        isLoggingOut={isLoggingOut}
+        onCancel={() => !isLoggingOut && setIsLogoutConfirmOpen(false)}
+        onConfirm={handleConfirmLogout}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

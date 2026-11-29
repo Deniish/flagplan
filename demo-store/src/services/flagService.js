@@ -111,12 +111,73 @@ function apiUrl(routePath) {
   return `${prefix}${cleanPath}`
 }
 
-async function fetchJson(url, options) {
-  const res = await fetch(url, options)
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} on ${url}`)
+async function fetchJson(url, options = {}) {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+    ...options,
+  })
+  const raw = await res.text()
+  let parsed = null
+  if (raw) {
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      parsed = null
+    }
   }
-  return res.json()
+  if (!res.ok) {
+    const err = new Error(parsed?.error || `HTTP ${res.status} on ${url}`)
+    err.status = res.status
+    err.code = parsed?.code || (res.status === 401 ? 'SESSION_ENDED' : 'HTTP_ERROR')
+    throw err
+  }
+  return parsed || {}
+}
+
+export function getFlagPlanLoginUrl() {
+  if (APP_CONFIG.flagplanApiUrl) {
+    return `${APP_CONFIG.flagplanApiUrl.replace(/\/$/, '')}/login`
+  }
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    return `${window.location.protocol}//${window.location.hostname}:8787/login`
+  }
+  return 'http://127.0.0.1:8787/login'
+}
+
+/**
+ * Checks whether the active FlagPlan browser/workspace session is still valid.
+ */
+export async function checkFlagPlanSession() {
+  try {
+    const data = await fetchJson(apiUrl('/auth/session'))
+    const isEnded = data.authenticated === false || Boolean(data.sessionEnded)
+    return {
+      authenticated: !isEnded,
+      sessionEnded: isEnded,
+      hasVault: Boolean(data.hasVault),
+      projectNameHint: data.projectNameHint || '',
+      serverOffline: false,
+    }
+  } catch (err) {
+    if (err.status === 401 || err.code === 'SESSION_ENDED') {
+      return {
+        authenticated: false,
+        sessionEnded: true,
+        hasVault: false,
+        projectNameHint: '',
+        serverOffline: false,
+      }
+    }
+    // Fail open ONLY for unrelated non-auth outages if server offline, unless explicitly ended
+    return {
+      authenticated: true,
+      sessionEnded: false,
+      hasVault: false,
+      projectNameHint: '',
+      serverOffline: true,
+    }
+  }
 }
 
 /**
@@ -136,6 +197,7 @@ export async function fetchOverviewSnapshot() {
       features: ALL_KNOWN_FLAGS.map((name, idx) => ({ id: idx + 1, name, description: name })),
       segments: [],
       offline: false,
+      sessionEnded: false,
     }
   }
 
@@ -145,8 +207,17 @@ export async function fetchOverviewSnapshot() {
       source: 'flagplan',
       ...data,
       offline: false,
+      sessionEnded: false,
     }
   } catch (err) {
+    if (err.status === 401 || err.code === 'SESSION_ENDED') {
+      return {
+        source: 'session_ended',
+        sessionEnded: true,
+        offline: false,
+        error: err.message,
+      }
+    }
     return {
       source: 'offline_fallback',
       project: { name: 'Atelier Offline Preview' },
@@ -159,6 +230,7 @@ export async function fetchOverviewSnapshot() {
         { id: 4, name: 'subscribers_10pct' },
       ],
       offline: true,
+      sessionEnded: false,
       error: err.message,
     }
   }
@@ -175,8 +247,18 @@ export async function searchStoreIdentities(query = '') {
       total: data.total || 0,
       identities: data.identities || [],
       offline: false,
+      sessionEnded: false,
     }
-  } catch {
+  } catch (err) {
+    if (err.status === 401 || err.code === 'SESSION_ENDED') {
+      return {
+        total: 0,
+        identities: [],
+        offline: false,
+        sessionEnded: true,
+        error: err.message,
+      }
+    }
     const q = query.trim().toLowerCase()
     const filtered = !q
       ? FALLBACK_IDENTITIES
@@ -191,6 +273,7 @@ export async function searchStoreIdentities(query = '') {
       total: filtered.length,
       identities: filtered,
       offline: true,
+      sessionEnded: false,
     }
   }
 }
@@ -254,11 +337,22 @@ export async function evaluateStoreFlags({ userId, envApiKey }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
-    return { ...data, offline: false }
+    return { ...data, offline: false, sessionEnded: false }
   } catch (err) {
+    if (err.status === 401 || err.code === 'SESSION_ENDED') {
+      return {
+        user: null,
+        envName: '',
+        evaluations: [],
+        offline: false,
+        sessionEnded: true,
+        error: err.message,
+      }
+    }
     return {
       ...buildFallbackTrace(userId, envApiKey),
       offline: true,
+      sessionEnded: false,
       error: err.message,
     }
   }

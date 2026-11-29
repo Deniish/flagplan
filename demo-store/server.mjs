@@ -29,6 +29,7 @@ async function proxyToFlagplan(req, res) {
 
     const headers = {}
     if (req.headers['content-type']) headers['content-type'] = req.headers['content-type']
+    if (req.headers.cookie) headers.cookie = req.headers.cookie
 
     const targetUrl = `${FLAGPLAN_API_URL}${req.url}`
     const upstream = await fetch(targetUrl, {
@@ -38,9 +39,15 @@ async function proxyToFlagplan(req, res) {
     })
 
     const resBuf = Buffer.from(await upstream.arrayBuffer())
-    res.writeHead(upstream.status, {
+    const outHeaders = {
       'content-type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
-    })
+      'cache-control': 'no-store',
+    }
+    const upstreamSetCookies = upstream.headers.getSetCookie ? upstream.headers.getSetCookie() : []
+    if (upstreamSetCookies.length > 0) {
+      outHeaders['set-cookie'] = upstreamSetCookies
+    }
+    res.writeHead(upstream.status, outHeaders)
     res.end(resBuf)
   } catch {
     res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' })

@@ -12,6 +12,8 @@ import {
   searchRemoteProducts,
 } from './services/productService'
 import {
+  checkFlagPlanSession,
+  getFlagPlanLoginUrl,
   fetchOverviewSnapshot,
   searchStoreIdentities,
   evaluateStoreFlags,
@@ -25,6 +27,8 @@ import ReferralBanner from './components/ReferralBanner'
 import BagAndCheckoutDrawer from './components/BagAndCheckoutDrawer'
 import OrdersDrawer from './components/OrdersDrawer'
 import FlagPlanDockAndDrawer from './components/FlagPlanDockAndDrawer'
+import FlagHighlightBox from './components/FlagHighlightBox'
+import SessionEndedScreen from './components/SessionEndedScreen'
 import { Skeleton, ProductCardSkeleton } from './components/Skeleton'
 
 export default function App() {
@@ -70,12 +74,20 @@ export default function App() {
   const [quickViewProduct, setQuickViewProduct] = useState(null)
   const [isBagOpen, setIsBagOpen] = useState(false)
   const [isOrdersOpen, setIsOrdersOpen] = useState(false)
+  const [isInspectorOpen, setIsInspectorOpen] = useState(false)
   const [applyReferralCredit, setApplyReferralCredit] = useState(false)
   const [toastNotice, setToastNotice] = useState(null)
+
+  const [sessionStatus, setSessionStatus] = useState('checking') // 'checking' | 'active' | 'ended'
+  const [endedProjectHint, setEndedProjectHint] = useState('')
+  const [sessionCheckNote, setSessionCheckNote] = useState('')
+  const [isCheckingSession, setIsCheckingSession] = useState(false)
 
   const prevEvalContextRef = useRef({ key: '', map: {} })
   const flipTimerRef = useRef(null)
   const toastTimerRef = useRef(null)
+  const sessionStatusRef = useRef('checking')
+  const sessionProbeInFlightRef = useRef(false)
 
   const showToast = useCallback((title, detail = '', actionLabel = '', onAction = null) => {
     setToastNotice({ title, detail, actionLabel, onAction })
@@ -83,11 +95,34 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToastNotice(null), 4000)
   }, [])
 
+  const closeStoreForEndedSession = useCallback((projectHint = '') => {
+    sessionStatusRef.current = 'ended'
+    setSessionStatus('ended')
+    if (projectHint) setEndedProjectHint(projectHint)
+    setIsBagOpen(false)
+    setIsOrdersOpen(false)
+    setIsInspectorOpen(false)
+    setQuickViewProduct(null)
+    setRecentFlips([])
+    setIsFlagsLoading(false)
+    setIsCatalogLoading(false)
+    setTraceResult({
+      user: null,
+      envName: '',
+      evaluations: [],
+      offline: false,
+    })
+  }, [])
+
   const syncSnapshotAndFlags = useCallback(
     async ({ envKeyOverride, userIdOverride, detectFlips = true, silent = false } = {}) => {
       if (!silent) setIsFlagsLoading(true)
       try {
         const overview = await fetchOverviewSnapshot()
+        if (overview.sessionEnded) {
+          closeStoreForEndedSession(overview.projectNameHint || '')
+          return
+        }
         const envs = overview.environments || []
         if (envs.length > 0) {
           setEnvironments(envs)
@@ -107,6 +142,10 @@ export default function App() {
           userId: targetUserId,
           envApiKey: resolvedEnvKey,
         })
+        if (trace.sessionEnded) {
+          closeStoreForEndedSession('')
+          return
+        }
 
         const contextKey = `${resolvedEnvKey}::${targetUserId}`
         const nextMap = indexFlagsByName(trace.evaluations || [])
@@ -141,27 +180,78 @@ export default function App() {
         if (!silent) setIsFlagsLoading(false)
       }
     },
-    [selectedEnvKey, activeUserId],
+    [selectedEnvKey, activeUserId, closeStoreForEndedSession],
   )
 
-  // Initial load: fetch real products + identities + initial flags concurrently
-  useEffect(() => {
-    let active = true
-    ;(async () => {
+  const hydrateStorefront = useCallback(
+    async ({ notifyRestored = false } = {}) => {
+      sessionStatusRef.current = 'active'
+      setSessionStatus('active')
+      setSessionCheckNote('')
       setIsCatalogLoading(true)
       const [catalogRes, idRes] = await Promise.all([
         fetchCatalogProducts(),
         searchStoreIdentities(''),
       ])
-      if (active) {
-        setProducts(catalogRes.products)
-        setCatalogOffline(Boolean(catalogRes.offline))
-        setIsCatalogLoading(false)
-        setIdentityPool(idRes.identities || [])
+      if (idRes.sessionEnded) {
+        closeStoreForEndedSession('')
+        return
       }
-      if (active) {
-        await syncSnapshotAndFlags({ detectFlips: false, silent: false })
+      setProducts(catalogRes.products)
+      setCatalogOffline(Boolean(catalogRes.offline))
+      setIsCatalogLoading(false)
+      setIdentityPool(idRes.identities || [])
+      await syncSnapshotAndFlags({ detectFlips: false, silent: false })
+      if (notifyRestored) {
+        showToast(
+          'Session restored',
+          'FlagPlan authentication verified. Demo Site reopened with live flags.',
+        )
       }
+    },
+    [closeStoreForEndedSession, showToast, syncSnapshotAndFlags],
+  )
+
+  const verifySessionHeartbeat = useCallback(
+    async ({ manualRetry = false } = {}) => {
+      if (sessionProbeInFlightRef.current) return
+      sessionProbeInFlightRef.current = true
+      if (manualRetry) setIsCheckingSession(true)
+      try {
+        const sess = await checkFlagPlanSession()
+        if (sess.sessionEnded || !sess.authenticated) {
+          if (sessionStatusRef.current !== 'ended') {
+            closeStoreForEndedSession(sess.projectNameHint || '')
+          } else if (manualRetry) {
+            setSessionCheckNote(
+              'Still logged out — complete sign-in in FlagPlan first, then try again.',
+            )
+          }
+          return
+        }
+
+        if (sessionStatusRef.current === 'ended') {
+          await hydrateStorefront({ notifyRestored: true })
+        }
+      } finally {
+        sessionProbeInFlightRef.current = false
+        if (manualRetry) setIsCheckingSession(false)
+      }
+    },
+    [closeStoreForEndedSession, hydrateStorefront],
+  )
+
+  // Initial load: verify active FlagPlan session before exposing storefront
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      const sess = await checkFlagPlanSession()
+      if (!active) return
+      if (sess.sessionEnded || !sess.authenticated) {
+        closeStoreForEndedSession(sess.projectNameHint || '')
+        return
+      }
+      await hydrateStorefront({ notifyRestored: false })
     })()
     return () => {
       active = false
@@ -169,10 +259,30 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Keep Demo Site tightly synced to FlagPlan login/logout state across tabs & manual reloads
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      verifySessionHeartbeat()
+    }
+    window.addEventListener('focus', onFocusOrVisible)
+    document.addEventListener('visibilitychange', onFocusOrVisible)
+    const intervalId = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      verifySessionHeartbeat()
+    }, 3500)
+
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible)
+      document.removeEventListener('visibilitychange', onFocusOrVisible)
+      clearInterval(intervalId)
+    }
+  }, [verifySessionHeartbeat])
+
   // Optional background auto-sync loop (disabled by default via .env, toggleable in dock)
   const pollTotalSec = Math.max(5, Math.round(APP_CONFIG.pollIntervalMs / 1000))
   useEffect(() => {
-    if (!isAutoSyncOn) return
+    if (!isAutoSyncOn || sessionStatus !== 'active') return
     const intervalId = setInterval(() => {
       if (document.hidden) return
       setPollCountdownSec((prev) => {
@@ -184,7 +294,7 @@ export default function App() {
       })
     }, 1000)
     return () => clearInterval(intervalId)
-  }, [isAutoSyncOn, pollTotalSec, syncSnapshotAndFlags])
+  }, [isAutoSyncOn, sessionStatus, pollTotalSec, syncSnapshotAndFlags])
 
   const handleSelectEnvKey = (nextKey) => {
     setSelectedEnvKey(nextKey)
@@ -396,13 +506,39 @@ export default function App() {
 
   const isSectionSkeleton = isCatalogLoading || isFlagsLoading
 
+  if (sessionStatus === 'checking') {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg-canvas)] px-6 text-[var(--ink-primary)]">
+        <div className="atelier-card flex items-center gap-3 px-6 py-4 text-[14px] text-[var(--ink-secondary)]">
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--accent)] border-t-transparent" />
+          <span>Verifying active FlagPlan session…</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (sessionStatus === 'ended') {
+    return (
+      <SessionEndedScreen
+        loginUrl={getFlagPlanLoginUrl()}
+        isChecking={isCheckingSession}
+        statusNote={sessionCheckNote}
+        projectNameHint={endedProjectHint}
+        onRetryRestore={() => verifySessionHeartbeat({ manualRetry: true })}
+      />
+    )
+  }
+
   return (
-    <div id="top" className="min-h-screen bg-[var(--bg-canvas)] pb-28 text-[var(--ink-primary)]">
+    <div id="top" className="min-h-screen bg-[var(--bg-canvas)] pb-14 text-[var(--ink-primary)]">
       <StoreHeader
         appName={APP_CONFIG.appName}
-        categories={categories}
-        activeCategory={activeCategory}
-        onSelectCategory={setActiveCategory}
+        onResetFilters={() => {
+          setActiveCategory('All')
+          setSearchQuery('')
+          setCommittedClassicQuery('')
+          setRemoteSearchHits([])
+        }}
         searchQuery={searchQuery}
         onChangeSearch={handleSearchChange}
         onSubmitSearch={handleClassicSearchSubmit}
@@ -411,6 +547,8 @@ export default function App() {
         searchLatencyMs={remoteSearchHits.length > 0 ? 12 : 6}
         isFastSearchOn={isFastSearchOn}
         isEuBannerOn={isEuBannerOn}
+        isOneClickReorderOn={isOneClickReorderOn}
+        isNewCheckoutOn={isNewCheckoutOn}
         isFlagsLoading={isFlagsLoading}
         useEurVat={useEurVat}
         onToggleCurrency={() => setCurrencyOverride((prev) => !(prev ?? useEurVat))}
@@ -421,9 +559,46 @@ export default function App() {
         onOpenBag={() => setIsBagOpen(true)}
         onOpenOrders={() => setIsOrdersOpen(true)}
         onQuickViewProduct={setQuickViewProduct}
+        environments={environments}
+        selectedEnvKey={selectedEnvKey}
+        onSelectEnvKey={handleSelectEnvKey}
+        activeUser={traceResult.user}
+        activeUserId={activeUserId}
+        evaluations={traceResult.evaluations}
+        recentFlips={recentFlips}
+        isOffline={traceResult.offline}
+        isAutoSyncOn={isAutoSyncOn}
+        onToggleAutoSync={handleToggleAutoSync}
+        pollCountdownSec={pollCountdownSec}
+        onManualRefresh={handleManualRefresh}
+        onOpenInspector={() => setIsInspectorOpen(true)}
       />
 
-      <main className="mx-auto max-w-7xl space-y-16 px-6 pt-10 sm:pt-14">
+      <main className="mx-auto max-w-7xl space-y-12 px-6 pt-8 sm:pt-10">
+        {!isFlagsLoading && !isEuBannerOn && (
+          <FlagHighlightBox
+            flagName="eu_pricing_banner"
+            enabled={false}
+            dense
+            block
+            tooltipSide="bottom"
+          >
+            <div className="flex w-full items-center justify-between gap-2 rounded-xl bg-[var(--bg-elevated)] px-4 py-2 text-[12px] text-[var(--ink-secondary)]">
+              <div className="flex items-center gap-2 font-medium">
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                <span>
+                  Standard USD Pricing &bull; Tax calculated at checkout (
+                  <code className="font-mono text-[11px] text-[var(--ink-primary)]">
+                    eu_pricing_banner
+                  </code>{' '}
+                  is OFF)
+                </span>
+              </div>
+              <span className="font-mono text-[11px] text-[var(--accent)]">USD $</span>
+            </div>
+          </FlagHighlightBox>
+        )}
+
         {/* Flagship Asymmetric Bento Hero */}
         <section aria-label="Featured studio hardware" className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="atelier-card flex flex-col justify-between p-8 sm:p-10 lg:col-span-7">
@@ -527,9 +702,16 @@ export default function App() {
                   </button>
 
                   <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-4">
-                    <span className="text-[12px] text-[var(--ink-tertiary)]">
-                      {isEuBannerOn ? 'VAT Incl. · Free EU Express' : heroSecondary.finish}
-                    </span>
+                    <FlagHighlightBox
+                      flagName="eu_pricing_banner"
+                      enabled={isEuBannerOn}
+                      dense
+                      tooltipSide="top"
+                    >
+                      <span className="px-1 text-[12px] text-[var(--ink-tertiary)]">
+                        {isEuBannerOn ? 'VAT Incl. · Free EU Express' : heroSecondary.finish}
+                      </span>
+                    </FlagHighlightBox>
                     <button
                       type="button"
                       onClick={() => setQuickViewProduct(heroSecondary)}
@@ -589,34 +771,50 @@ export default function App() {
           </div>
         </section>
 
-        {/* ai_recommendations ON (with shimmer skeleton when refreshing/switching) */}
-        {(isFlagsLoading || (isAiRecommendationsOn && recommendations.length > 0)) && (
+        {/* ai_recommendations (Green box when ON, Blue box when OFF) */}
+        {isFlagsLoading ? (
           <section aria-label="Curated recommendations" className="space-y-5">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--accent)]">
                   <Sparkles strokeWidth={1.5} className="h-3.5 w-3.5" />
-                  <span>
-                    ai_recommendations &middot; {isFlagsLoading ? 'Evaluating…' : 'Active'}
-                  </span>
+                  <span>ai_recommendations &middot; Evaluating…</span>
                 </div>
                 <h2 className="mt-1 text-[26px] font-semibold tracking-[-0.02em]">
                   Curated For Your Setup
                 </h2>
               </div>
-              <p className="text-[13px] text-[var(--ink-secondary)]">
-                Ranked dynamically from{' '}
-                <span className="font-mono text-[var(--ink-primary)]">{activeUserId}</span> traits
-              </p>
             </div>
-
-            {isSectionSkeleton ? (
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
-                {[1, 2, 3].map((idx) => (
-                  <ProductCardSkeleton key={idx} />
-                ))}
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+              {[1, 2, 3].map((idx) => (
+                <ProductCardSkeleton key={idx} />
+              ))}
+            </div>
+          </section>
+        ) : isAiRecommendationsOn && recommendations.length > 0 ? (
+          <FlagHighlightBox
+            flagName="ai_recommendations"
+            enabled={true}
+            block
+            tooltipSide="top-right"
+          >
+            <section aria-label="Curated recommendations" className="space-y-5 p-2">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--sem-on-ink)]">
+                    <Sparkles strokeWidth={1.5} className="h-3.5 w-3.5" />
+                    <span>ai_recommendations &middot; Active</span>
+                  </div>
+                  <h2 className="mt-1 text-[26px] font-semibold tracking-[-0.02em]">
+                    Curated For Your Setup
+                  </h2>
+                </div>
+                <p className="text-[13px] text-[var(--ink-secondary)]">
+                  Ranked dynamically from{' '}
+                  <span className="font-mono text-[var(--ink-primary)]">{activeUserId}</span> traits
+                </p>
               </div>
-            ) : (
+
               <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
                 {recommendations.map(({ product, reason }) => (
                   <ProductCard
@@ -632,8 +830,30 @@ export default function App() {
                   />
                 ))}
               </div>
-            )}
-          </section>
+            </section>
+          </FlagHighlightBox>
+        ) : (
+          <FlagHighlightBox
+            flagName="ai_recommendations"
+            enabled={false}
+            dense
+            block
+            tooltipSide="top-right"
+          >
+            <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--bg-elevated)] px-5 py-3.5 text-[13px]">
+              <div className="flex items-center gap-2 text-[var(--ink-secondary)]">
+                <Sparkles strokeWidth={1.5} className="h-4 w-4 text-[var(--accent)]" />
+                <span>
+                  Personalized recommendations (
+                  <code className="font-mono text-[12px] text-[var(--ink-primary)]">
+                    ai_recommendations
+                  </code>
+                  ) are currently OFF for <span className="font-mono">{activeUserId}</span>.
+                </span>
+              </div>
+              <span className="font-mono text-[11px] font-semibold text-[var(--accent)]">OFF</span>
+            </div>
+          </FlagHighlightBox>
         )}
 
         {/* Main Catalog Section */}
@@ -716,14 +936,42 @@ export default function App() {
           )}
         </section>
 
-        {/* referral_program ON -> Creator Rewards Section */}
-        {!isFlagsLoading && isReferralOn && (
-          <ReferralBanner
-            user={traceResult.user}
-            useEurVat={useEurVat}
-            onApplyReferralInBag={handleApplyReferralInBag}
-          />
-        )}
+        {/* referral_program (Green box when ON, Blue box when OFF) */}
+        {!isFlagsLoading &&
+          (isReferralOn ? (
+            <FlagHighlightBox
+              flagName="referral_program"
+              enabled={true}
+              dense
+              block
+              tooltipSide="top-right"
+            >
+              <ReferralBanner
+                user={traceResult.user}
+                useEurVat={useEurVat}
+                onApplyReferralInBag={handleApplyReferralInBag}
+              />
+            </FlagHighlightBox>
+          ) : (
+            <FlagHighlightBox
+              flagName="referral_program"
+              enabled={false}
+              dense
+              block
+              tooltipSide="top-right"
+            >
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--bg-elevated)] px-5 py-3.5 text-[13px]">
+                <span className="text-[var(--ink-secondary)]">
+                  Creator Referral Rewards (
+                  <code className="font-mono text-[12px] text-[var(--ink-primary)]">
+                    referral_program
+                  </code>
+                  ) are currently OFF for <span className="font-mono">{activeUserId}</span>.
+                </span>
+                <span className="font-mono text-[11px] font-semibold text-[var(--accent)]">OFF</span>
+              </div>
+            </FlagHighlightBox>
+          ))}
 
         {/* Storefront Footer */}
         <footer className="flex flex-col justify-between gap-4 border-t border-[var(--border-hairline)] pt-8 text-[12px] text-[var(--ink-tertiary)] sm:flex-row sm:items-center">
@@ -805,8 +1053,11 @@ export default function App() {
         </div>
       )}
 
-      {/* Floating FlagPlan Live Control Pill & Inspector Drawer */}
+      {/* Live Flag Toast Strip & FlagPlan Inspector Slide-Over Drawer */}
       <FlagPlanDockAndDrawer
+        isOpen={isInspectorOpen}
+        onClose={() => setIsInspectorOpen(false)}
+        onSessionEnded={closeStoreForEndedSession}
         environments={environments}
         selectedEnvKey={selectedEnvKey}
         onSelectEnvKey={handleSelectEnvKey}
