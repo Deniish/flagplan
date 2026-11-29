@@ -34,10 +34,16 @@ import {
 
 const getDemoSiteUrl = () => {
   if (import.meta.env.VITE_DEMO_SITE_URL) return import.meta.env.VITE_DEMO_SITE_URL
-  if (typeof window !== 'undefined' && window.location?.hostname === 'localhost') {
-    return 'http://localhost:5174/'
+  if (typeof window !== 'undefined') {
+    const port = window.location?.port
+    if (port === '8787' || port === '5173') {
+      return window.location?.hostname === 'localhost'
+        ? 'http://localhost:5174/'
+        : 'http://127.0.0.1:5174/'
+    }
+    return '/demo/'
   }
-  return 'http://127.0.0.1:5174/'
+  return '/demo/'
 }
 
 const DEMO_SITE_URL = getDemoSiteUrl()
@@ -343,11 +349,12 @@ export default function App() {
           vaultExpiresAt: data.vaultExpiresAt || null,
           projectNameHint: data.projectNameHint || '',
         })
-        if (data.authenticated === false) {
+        if (data.authenticated === false || (data.serverConfigured === false && !data.hasVault)) {
           setAuthState('logged_out')
           if (window.location.pathname === '/dashboard') {
-            window.history.replaceState({}, '', '/login')
-            setPathname('/login')
+            const targetRoute = data.serverConfigured === false && !data.hasVault ? '/register' : '/login'
+            window.history.replaceState({}, '', targetRoute)
+            setPathname(targetRoute)
           }
         } else {
           setAuthState('authenticated')
@@ -1334,13 +1341,22 @@ export default function App() {
             Flagsmith connection failed
           </h2>
           <p className="mt-2 text-[13px] text-[var(--text-secondary)]">{error}</p>
-          <button
-            type="button"
-            onClick={() => fetchOverview(true)}
-            className="mt-4 min-h-[44px] rounded-xl bg-[var(--accent)] px-5 text-[14px] font-semibold text-white hover:bg-[var(--accent-hover)]"
-          >
-            Retry connection
-          </button>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => fetchOverview(true)}
+              className="min-h-[44px] rounded-xl bg-[var(--accent)] px-5 text-[14px] font-semibold text-white hover:bg-[var(--accent-hover)]"
+            >
+              Retry connection
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('/register')}
+              className="min-h-[44px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-5 text-[14px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              Connect Flagsmith / Register
+            </button>
+          </div>
         </div>
       </div>
     )

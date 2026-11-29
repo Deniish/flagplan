@@ -19,6 +19,8 @@ import {
   decryptVault,
   hashPin,
   verifyPinDigest,
+  signSessionToken,
+  verifySessionToken,
   runWithRequestContext,
   getRequestContext,
 } from './cryptoVault.js'
@@ -62,12 +64,16 @@ function parseCookies(cookieHeader) {
   return out
 }
 
-function buildSessionCookie(value, maxAgeSeconds = 86_400) {
-  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`
+function isHttpsRequest(req) {
+  return Boolean(req?.secure || req?.headers?.['x-forwarded-proto'] === 'https')
 }
 
-function buildVaultCookie(value, maxAgeSeconds = VAULT_TTL_SECONDS) {
-  return `${VAULT_COOKIE_NAME}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`
+function buildSessionCookie(value, maxAgeSeconds = 86_400, secure = false) {
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
+}
+
+function buildVaultCookie(value, maxAgeSeconds = VAULT_TTL_SECONDS, secure = false) {
+  return `${VAULT_COOKIE_NAME}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -136,6 +142,7 @@ export function createApp({
 } = {}) {
   const app = express()
   app.disable('x-powered-by')
+  app.set('trust proxy', true)
 
   app.use((req, res, next) => {
     req.id = crypto.randomUUID()
@@ -185,11 +192,16 @@ export function createApp({
     runWithRequestContext(ctx, () => next())
   })
 
+  const clientIpKey = (req) =>
+    req.headers['x-nf-client-connection-ip'] || req.ip || req.socket?.remoteAddress || '127.0.0.1'
+
   const generalLimiter = rateLimit({
     windowMs: 60_000,
     max: generalRateLimitMax,
     standardHeaders: true,
     legacyHeaders: false,
+    keyGenerator: clientIpKey,
+    validate: false,
     skip: (req) => req.path === '/health',
     message: { error: 'Too many requests, please try again shortly.' },
   })
@@ -199,6 +211,8 @@ export function createApp({
     max: aiRateLimitMax,
     standardHeaders: true,
     legacyHeaders: false,
+    keyGenerator: clientIpKey,
+    validate: false,
     message: { error: 'AI rate limit reached. Please wait a minute before retrying.' },
   })
 
@@ -209,7 +223,7 @@ export function createApp({
     const cookies = parseCookies(req.headers.cookie)
     const token = cookies[SESSION_COOKIE_NAME]
     if (token === 'logged_out') return true
-    if (token) return !activeSessions.has(token)
+    if (token) return !(activeSessions.has(token) || verifySessionToken(token))
     return isWorkspaceLoggedOut
   }
 
@@ -218,6 +232,8 @@ export function createApp({
     max: 25,
     standardHeaders: true,
     legacyHeaders: false,
+    keyGenerator: clientIpKey,
+    validate: false,
     message: { error: 'Too many login attempts, please wait a minute before retrying.' },
   })
 
@@ -309,10 +325,12 @@ export function createApp({
   app.get('/api/auth/session', (req, res) => {
     const hasVault = Boolean(req.vault)
     const vaultExpiresAt = req.vault?.exp || null
+    const serverConfigured = Boolean(req.vault?.flagsmithToken || process.env.FLAGSMITH_MANAGEMENT_TOKEN)
     const baseMeta = {
       hasVault,
       vaultExpiresAt,
       vaultTtlHours: 24,
+      serverConfigured,
       projectNameHint: hasVault ? req.vault.projectName : undefined,
     }
 
@@ -327,7 +345,7 @@ export function createApp({
 
     const cookies = parseCookies(req.headers.cookie)
     const token = cookies[SESSION_COOKIE_NAME]
-    if (token && activeSessions.has(token)) {
+    if (token && (activeSessions.has(token) || verifySessionToken(token))) {
       return res.json({
         ...baseMeta,
         authenticated: true,
@@ -394,14 +412,15 @@ export function createApp({
           port,
         })
 
-        const sessionToken = crypto.randomBytes(24).toString('hex')
+        const sessionToken = signSessionToken(VAULT_TTL_SECONDS)
         if (activeSessions.size > 500) activeSessions.clear()
         activeSessions.add(sessionToken)
         isWorkspaceLoggedOut = false
+        const secure = isHttpsRequest(req)
 
         res.setHeader('Set-Cookie', [
-          buildVaultCookie(vaultToken, VAULT_TTL_SECONDS),
-          buildSessionCookie(sessionToken, VAULT_TTL_SECONDS),
+          buildVaultCookie(vaultToken, VAULT_TTL_SECONDS, secure),
+          buildSessionCookie(sessionToken, VAULT_TTL_SECONDS, secure),
         ])
 
         return res.status(201).json({
@@ -474,12 +493,12 @@ export function createApp({
         })
       }
 
-      const sessionToken = crypto.randomBytes(24).toString('hex')
+      const sessionToken = signSessionToken(VAULT_TTL_SECONDS)
       if (activeSessions.size > 500) activeSessions.clear()
       activeSessions.add(sessionToken)
       isWorkspaceLoggedOut = false
 
-      res.setHeader('Set-Cookie', buildSessionCookie(sessionToken, VAULT_TTL_SECONDS))
+      res.setHeader('Set-Cookie', buildSessionCookie(sessionToken, VAULT_TTL_SECONDS, isHttpsRequest(req)))
       return res.json({
         ok: true,
         authenticated: true,
@@ -498,7 +517,7 @@ export function createApp({
     const token = cookies[SESSION_COOKIE_NAME]
     if (token) activeSessions.delete(token)
     isWorkspaceLoggedOut = true
-    res.setHeader('Set-Cookie', buildSessionCookie('logged_out', 604_800))
+    res.setHeader('Set-Cookie', buildSessionCookie('logged_out', 604_800, isHttpsRequest(req)))
     return res.json({ ok: true, authenticated: false, sessionEnded: true, redirectTo: '/home' })
   })
 
@@ -507,9 +526,10 @@ export function createApp({
     const token = cookies[SESSION_COOKIE_NAME]
     if (token) activeSessions.delete(token)
     isWorkspaceLoggedOut = true
+    const secure = isHttpsRequest(req)
     res.setHeader('Set-Cookie', [
-      buildVaultCookie('', 0),
-      buildSessionCookie('logged_out', 604_800),
+      buildVaultCookie('', 0, secure),
+      buildSessionCookie('logged_out', 604_800, secure),
     ])
     return res.json({ ok: true, authenticated: false, sessionEnded: true, hasVault: false })
   })
@@ -821,7 +841,7 @@ export function createApp({
           forceRefresh: true,
         })
 
-        const proposal = proposalStore.createProposal({
+        const proposal = await proposalStore.createProposal({
           envApiKey: env.api_key,
           envName: env.name,
           featureId: feature.id,
@@ -859,7 +879,7 @@ export function createApp({
           return res.status(401).json({ error: 'Invalid or missing x-admin-pin.', requestId: req.id })
         }
 
-        const proposal = proposalStore.getProposal(req.validated.params.id)
+        const proposal = await proposalStore.getProposal(req.validated.params.id)
         if (!proposal) {
           return res.status(404).json({ error: 'Proposal not found.', requestId: req.id })
         }
@@ -873,7 +893,8 @@ export function createApp({
 
         if (Date.now() > proposal.expiresAt) {
           proposal.status = 'EXPIRED'
-          proposalStore.appendAuditEvent({
+          await proposalStore.saveProposal?.(proposal)
+          await proposalStore.appendAuditEvent({
             eventType: 'expired',
             proposalId: proposal.id,
             featureId: proposal.featureId,
@@ -906,7 +927,8 @@ export function createApp({
           JSON.stringify(liveValue) !== JSON.stringify(proposal.previousState.value ?? null)
         ) {
           proposal.status = 'REJECTED'
-          proposalStore.appendAuditEvent({
+          await proposalStore.saveProposal?.(proposal)
+          await proposalStore.appendAuditEvent({
             eventType: 'rejected',
             proposalId: proposal.id,
             featureId: proposal.featureId,
@@ -921,7 +943,7 @@ export function createApp({
           })
         }
 
-        proposalStore.appendAuditEvent({
+        await proposalStore.appendAuditEvent({
           eventType: 'approved',
           proposalId: proposal.id,
           featureId: proposal.featureId,
@@ -941,8 +963,9 @@ export function createApp({
         proposal.status = 'APPLIED'
         proposal.appliedAt = new Date().toISOString()
         proposal.applyResult = result
+        await proposalStore.saveProposal?.(proposal)
 
-        proposalStore.appendAuditEvent({
+        await proposalStore.appendAuditEvent({
           eventType: 'applied',
           proposalId: proposal.id,
           featureId: proposal.featureId,
@@ -974,8 +997,8 @@ export function createApp({
     requireWriteEnabled,
     validateZod(ProposalIdParamSchema, 'params'),
     validateZod(EmptyBodySchema, 'body'),
-    (req, res) => {
-      const proposal = proposalStore.getProposal(req.validated.params.id)
+    async (req, res) => {
+      const proposal = await proposalStore.getProposal(req.validated.params.id)
       if (!proposal) return res.status(404).json({ error: 'Proposal not found.', requestId: req.id })
       if (proposal.status !== 'PENDING') {
         return res.status(409).json({
@@ -984,7 +1007,8 @@ export function createApp({
         })
       }
       proposal.status = 'REJECTED'
-      proposalStore.appendAuditEvent({
+      await proposalStore.saveProposal?.(proposal)
+      await proposalStore.appendAuditEvent({
         eventType: 'rejected',
         proposalId: proposal.id,
         featureId: proposal.featureId,
@@ -1009,7 +1033,7 @@ export function createApp({
           return res.status(401).json({ error: 'Invalid or missing x-admin-pin.', requestId: req.id })
         }
 
-        const proposal = proposalStore.getProposal(req.validated.params.id)
+        const proposal = await proposalStore.getProposal(req.validated.params.id)
         if (!proposal) {
           return res.status(404).json({ error: 'Proposal not found.', requestId: req.id })
         }
@@ -1037,8 +1061,9 @@ export function createApp({
 
         proposal.status = 'REVERTED'
         proposal.revertedAt = new Date().toISOString()
+        await proposalStore.saveProposal?.(proposal)
 
-        proposalStore.appendAuditEvent({
+        await proposalStore.appendAuditEvent({
           eventType: 'reverted',
           proposalId: proposal.id,
           featureId: proposal.featureId,
@@ -1065,8 +1090,9 @@ export function createApp({
     },
   )
 
-  app.get('/api/activity', (_req, res) => {
-    res.json({ events: proposalStore.getActivity() })
+  app.get('/api/activity', async (_req, res) => {
+    const events = await proposalStore.getActivity()
+    res.json({ events })
   })
 
   // Unmatched API routes return JSON 404 (prevents falling through to SPA HTML)
@@ -1074,16 +1100,18 @@ export function createApp({
     res.status(404).json({ error: 'API route not found.', requestId: req.id })
   })
 
-  app.use(express.static(clientDist))
+  if (clientDist) {
+    app.use(express.static(clientDist))
 
-  app.use((req, res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api')) {
-      return res.sendFile('index.html', { root: clientDist, dotfiles: 'allow' }, (err) => {
-        if (err && !res.headersSent) next(err)
-      })
-    }
-    next()
-  })
+    app.use((req, res, next) => {
+      if (req.method === 'GET' && !req.path.startsWith('/api')) {
+        return res.sendFile('index.html', { root: clientDist, dotfiles: 'allow' }, (err) => {
+          if (err && !res.headersSent) next(err)
+        })
+      }
+      next()
+    })
+  }
 
   // Safe global error handler (handles 413 payload too large, invalid JSON, etc. without leaks)
   app.use((err, req, res, _next) => {

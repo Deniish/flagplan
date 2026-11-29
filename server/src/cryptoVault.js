@@ -87,3 +87,33 @@ export function runWithRequestContext(context, fn) {
 export function getRequestContext() {
   return requestContextStorage.getStore() || {}
 }
+
+
+/**
+ * Signs a stateless session token with HMAC-SHA256 so sessions validate across
+ * serverless function cold starts when sharing VAULT_SECRET.
+ */
+export function signSessionToken(ttlSeconds = VAULT_TTL_SECONDS) {
+  const exp = Date.now() + ttlSeconds * 1000
+  const nonce = crypto.randomBytes(12).toString('hex')
+  const body = `active.${exp}.${nonce}`
+  const sig = crypto.createHmac('sha256', getMasterKey()).update(body).digest('base64url')
+  return `${body}.${sig}`
+}
+
+/**
+ * Validates a signed session token envelope and enforces expiration.
+ */
+export function verifySessionToken(token) {
+  if (!token || typeof token !== 'string') return false
+  const parts = token.split('.')
+  if (parts.length !== 4 || parts[0] !== 'active') return false
+  const exp = Number(parts[1])
+  if (!Number.isFinite(exp) || Date.now() > exp) return false
+  const body = `${parts[0]}.${parts[1]}.${parts[2]}`
+  const expectedSig = crypto.createHmac('sha256', getMasterKey()).update(body).digest('base64url')
+  const actualBuf = Buffer.from(parts[3], 'utf8')
+  const expectedBuf = Buffer.from(expectedSig, 'utf8')
+  if (actualBuf.length !== expectedBuf.length) return false
+  return crypto.timingSafeEqual(actualBuf, expectedBuf)
+}

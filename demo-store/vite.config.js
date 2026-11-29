@@ -9,6 +9,7 @@ export default defineConfig(({ mode }) => {
   const apiPrefix = env.VITE_API_PREFIX || '/api'
 
   return {
+    base: env.VITE_BASE_PATH || '/',
     plugins: [react(), tailwindcss()],
     server: {
       port,

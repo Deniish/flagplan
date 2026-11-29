@@ -135,14 +135,23 @@ async function fetchJson(url, options = {}) {
   return parsed || {}
 }
 
-export function getFlagPlanLoginUrl() {
+function resolveFlagPlanUrl(routePath) {
+  const clean = routePath.startsWith('/') ? routePath : `/${routePath}`
   if (APP_CONFIG.flagplanApiUrl) {
-    return `${APP_CONFIG.flagplanApiUrl.replace(/\/$/, '')}/login`
+    return `${APP_CONFIG.flagplanApiUrl.replace(/\/$/, '')}${clean}`
   }
-  if (typeof window !== 'undefined' && window.location?.hostname) {
-    return `${window.location.protocol}//${window.location.hostname}:8787/login`
+  if (typeof window !== 'undefined' && window.location?.port === '5174' && window.location?.hostname) {
+    return `${window.location.protocol}//${window.location.hostname}:8787${clean}`
   }
-  return 'http://127.0.0.1:8787/login'
+  return clean
+}
+
+export function getFlagPlanLoginUrl() {
+  return resolveFlagPlanUrl('/login')
+}
+
+export function getFlagPlanRegisterUrl() {
+  return resolveFlagPlanUrl('/register')
 }
 
 /**
@@ -151,10 +160,12 @@ export function getFlagPlanLoginUrl() {
 export async function checkFlagPlanSession() {
   try {
     const data = await fetchJson(apiUrl('/auth/session'))
-    const isEnded = data.authenticated === false || Boolean(data.sessionEnded)
+    const unconfigured = data.serverConfigured === false && !data.hasVault
+    const isEnded = data.authenticated === false || Boolean(data.sessionEnded) || unconfigured
     return {
       authenticated: !isEnded,
       sessionEnded: isEnded,
+      needsSetup: unconfigured,
       hasVault: Boolean(data.hasVault),
       projectNameHint: data.projectNameHint || '',
       serverOffline: false,
@@ -164,6 +175,7 @@ export async function checkFlagPlanSession() {
       return {
         authenticated: false,
         sessionEnded: true,
+        needsSetup: false,
         hasVault: false,
         projectNameHint: '',
         serverOffline: false,
@@ -173,6 +185,7 @@ export async function checkFlagPlanSession() {
     return {
       authenticated: true,
       sessionEnded: false,
+      needsSetup: false,
       hasVault: false,
       projectNameHint: '',
       serverOffline: true,

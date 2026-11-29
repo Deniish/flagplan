@@ -14,6 +14,7 @@ import {
 import {
   checkFlagPlanSession,
   getFlagPlanLoginUrl,
+  getFlagPlanRegisterUrl,
   fetchOverviewSnapshot,
   searchStoreIdentities,
   evaluateStoreFlags,
@@ -80,6 +81,7 @@ export default function App() {
 
   const [sessionStatus, setSessionStatus] = useState('checking') // 'checking' | 'active' | 'ended'
   const [endedProjectHint, setEndedProjectHint] = useState('')
+  const [endedNeedsSetup, setEndedNeedsSetup] = useState(false)
   const [sessionCheckNote, setSessionCheckNote] = useState('')
   const [isCheckingSession, setIsCheckingSession] = useState(false)
 
@@ -95,9 +97,10 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToastNotice(null), 4000)
   }, [])
 
-  const closeStoreForEndedSession = useCallback((projectHint = '') => {
+  const closeStoreForEndedSession = useCallback((projectHint = '', needsSetup = false) => {
     sessionStatusRef.current = 'ended'
     setSessionStatus('ended')
+    setEndedNeedsSetup(Boolean(needsSetup))
     if (projectHint) setEndedProjectHint(projectHint)
     setIsBagOpen(false)
     setIsOrdersOpen(false)
@@ -221,11 +224,16 @@ export default function App() {
         const sess = await checkFlagPlanSession()
         if (sess.sessionEnded || !sess.authenticated) {
           if (sessionStatusRef.current !== 'ended') {
-            closeStoreForEndedSession(sess.projectNameHint || '')
-          } else if (manualRetry) {
-            setSessionCheckNote(
-              'Still logged out — complete sign-in in FlagPlan first, then try again.',
-            )
+            closeStoreForEndedSession(sess.projectNameHint || '', Boolean(sess.needsSetup))
+          } else {
+            setEndedNeedsSetup(Boolean(sess.needsSetup))
+            if (manualRetry) {
+              setSessionCheckNote(
+                sess.needsSetup
+                  ? 'Still not connected — finish registering keys in FlagPlan first, then try again.'
+                  : 'Still logged out — complete sign-in in FlagPlan first, then try again.',
+              )
+            }
           }
           return
         }
@@ -248,7 +256,7 @@ export default function App() {
       const sess = await checkFlagPlanSession()
       if (!active) return
       if (sess.sessionEnded || !sess.authenticated) {
-        closeStoreForEndedSession(sess.projectNameHint || '')
+        closeStoreForEndedSession(sess.projectNameHint || '', Boolean(sess.needsSetup))
         return
       }
       await hydrateStorefront({ notifyRestored: false })
@@ -521,6 +529,8 @@ export default function App() {
     return (
       <SessionEndedScreen
         loginUrl={getFlagPlanLoginUrl()}
+        registerUrl={getFlagPlanRegisterUrl()}
+        needsSetup={endedNeedsSetup}
         isChecking={isCheckingSession}
         statusNote={sessionCheckNote}
         projectNameHint={endedProjectHint}

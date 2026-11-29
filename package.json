@@ -1,0 +1,13 @@
+{
+  "name": "flagplan-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:netlify": "node scripts/build-netlify.mjs",
+    "test:server": "npm --prefix server test"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.12",
+    "@netlify/functions": "^6.1.2"
+  }
+}
