@@ -10,17 +10,42 @@ export function getHashedPercentage(identifier, seed = '') {
   return (intVal % 100) + 1 // 1..100
 }
 
+export function isFlagPlanRolloutSegment(segment) {
+  const name = String(segment?.name || '')
+  return name.startsWith('flagplan_') && name.endsWith('_pct')
+}
+
+export function extractPercentageThreshold(segment) {
+  const rules = Array.isArray(segment?.rules) ? segment.rules : []
+  const queue = [...rules]
+  while (queue.length > 0) {
+    const group = queue.shift()
+    if (!group || typeof group !== 'object') continue
+    for (const cond of group.conditions || []) {
+      if (cond?.operator === 'PERCENTAGE_SPLIT') {
+        const threshold = Number.parseFloat(cond.value)
+        if (!Number.isNaN(threshold)) return threshold
+      }
+    }
+    if (Array.isArray(group.rules)) {
+      queue.push(...group.rules)
+    }
+  }
+  return null
+}
+
 /**
  * Evaluates a single condition against a user's traits.
  */
-export function evaluateCondition(condition, identity, segmentId = '') {
+export function evaluateCondition(condition, identity, segmentId = '', hashSeedOverride = null) {
   const property = condition.property ?? condition.property_
   const { operator, value } = condition
 
   if (operator === 'PERCENTAGE_SPLIT') {
     const threshold = parseFloat(value)
     if (isNaN(threshold) || !identity?.id) return false
-    const userPercent = getHashedPercentage(identity.id, `seg_${segmentId}`)
+    const seed = hashSeedOverride || `seg_${segmentId}`
+    const userPercent = getHashedPercentage(identity.id, seed)
     return userPercent <= threshold
   }
 
@@ -95,7 +120,7 @@ function reduceRuleType(type, results) {
 /**
  * Evaluates a rule group (which can have conditions and nested rules).
  */
-export function evaluateRuleGroup(ruleGroup, identity, segmentId = '') {
+export function evaluateRuleGroup(ruleGroup, identity, segmentId = '', hashSeedOverride = null) {
   const { type = 'ALL', conditions = [], rules = [] } = ruleGroup
 
   const matchesConditions =
@@ -103,7 +128,7 @@ export function evaluateRuleGroup(ruleGroup, identity, segmentId = '') {
       ? true
       : reduceRuleType(
           type,
-          conditions.map((c) => evaluateCondition(c, identity, segmentId)),
+          conditions.map((c) => evaluateCondition(c, identity, segmentId, hashSeedOverride)),
         )
 
   const matchesSubRules =
@@ -111,7 +136,7 @@ export function evaluateRuleGroup(ruleGroup, identity, segmentId = '') {
       ? true
       : reduceRuleType(
           type,
-          rules.map((r) => evaluateRuleGroup(r, identity, segmentId)),
+          rules.map((r) => evaluateRuleGroup(r, identity, segmentId, hashSeedOverride)),
         )
 
   return matchesConditions && matchesSubRules
@@ -120,9 +145,11 @@ export function evaluateRuleGroup(ruleGroup, identity, segmentId = '') {
 /**
  * Evaluates whether an identity belongs to a segment.
  */
-export function identityInSegment(segment, identity) {
+export function identityInSegment(segment, identity, hashSeedOverride = null) {
   if (!segment.rules || segment.rules.length === 0) return false
-  return segment.rules.every((group) => evaluateRuleGroup(group, identity, segment.id))
+  return segment.rules.every((group) =>
+    evaluateRuleGroup(group, identity, segment.id, hashSeedOverride),
+  )
 }
 
 /**
@@ -138,10 +165,35 @@ export function evaluateFeature(feature, envState, segmentOverrides = [], identi
   // Sort segment overrides by priority (lowest number = highest precedence in Flagsmith)
   const getPriority = (o) => o.priority ?? o.segment?.priority ?? 0
   const sortedOverrides = [...segmentOverrides].sort((a, b) => getPriority(a) - getPriority(b))
+  const defaultEnabled = envState ? envState.enabled : Boolean(feature.default_enabled)
+  let excludedRollout = null
 
   for (const override of sortedOverrides) {
-    if (override.segment && identityInSegment(override.segment, identity)) {
+    if (!override.segment) continue
+    const seedOverride = isFlagPlanRolloutSegment(override.segment) ? feature?.name || null : null
+    const pctThreshold = extractPercentageThreshold(override.segment)
+
+    if (identityInSegment(override.segment, identity, seedOverride)) {
       const priority = getPriority(override)
+      if (pctThreshold != null && identity?.id) {
+        const userBucket = getHashedPercentage(
+          identity.id,
+          seedOverride || `seg_${override.segment.id}`,
+        )
+        return {
+          enabled: override.enabled,
+          value: override.value ?? null,
+          reason: `Segment override: "${override.segment.name}" (priority ${priority} · bucket ${userBucket}% <= ${pctThreshold}%)`,
+          matchedSegment: override.segment,
+          ruleType: 'SEGMENT_OVERRIDE',
+          partialRollout: {
+            segmentName: override.segment.name,
+            percentage: pctThreshold,
+            userBucket,
+            matched: true,
+          },
+        }
+      }
       return {
         enabled: override.enabled,
         value: override.value ?? null,
@@ -150,13 +202,35 @@ export function evaluateFeature(feature, envState, segmentOverrides = [], identi
         ruleType: 'SEGMENT_OVERRIDE',
       }
     }
+
+    if (!excludedRollout && pctThreshold != null && Boolean(override.enabled) !== Boolean(defaultEnabled)) {
+      const userBucket = identity?.id
+        ? getHashedPercentage(identity.id, seedOverride || `seg_${override.segment.id}`)
+        : null
+      const inBucket = userBucket != null && userBucket <= pctThreshold
+      excludedRollout = {
+        segmentName: override.segment.name,
+        percentage: pctThreshold,
+        userBucket,
+        matched: false,
+        excludedByBucket: !inBucket,
+      }
+    }
+  }
+
+  let defaultReason = 'Environment default'
+  if (excludedRollout) {
+    defaultReason = excludedRollout.excludedByBucket
+      ? `Environment default (excluded by ${excludedRollout.percentage}% rollout — bucket ${excludedRollout.userBucket}% > ${excludedRollout.percentage}%)`
+      : `Environment default (outside target traits for ${excludedRollout.percentage}% rollout)`
   }
 
   return {
-    enabled: envState ? envState.enabled : Boolean(feature.default_enabled),
+    enabled: defaultEnabled,
     value: envState ? envState.value : null,
-    reason: 'Environment default',
+    reason: defaultReason,
     matchedSegment: null,
     ruleType: 'ENVIRONMENT_DEFAULT',
+    ...(excludedRollout ? { partialRollout: excludedRollout } : {}),
   }
 }

@@ -90,6 +90,7 @@ export default function App() {
   const toastTimerRef = useRef(null)
   const sessionStatusRef = useRef('checking')
   const sessionProbeInFlightRef = useRef(false)
+  const lastFocusSyncAtRef = useRef(0)
 
   const showToast = useCallback((title, detail = '', actionLabel = '', onAction = null) => {
     setToastNotice({ title, detail, actionLabel, onAction })
@@ -267,11 +268,18 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Keep Demo Site tightly synced to FlagPlan login/logout state across tabs & manual reloads
+  // Keep Demo Site tightly synced to FlagPlan login/logout state and live flags across tabs
   useEffect(() => {
-    const onFocusOrVisible = () => {
+    const onFocusOrVisible = async () => {
       if (typeof document !== 'undefined' && document.hidden) return
-      verifySessionHeartbeat()
+      await verifySessionHeartbeat()
+      if (sessionStatusRef.current === 'active') {
+        const now = Date.now()
+        if (now - lastFocusSyncAtRef.current >= 2000) {
+          lastFocusSyncAtRef.current = now
+          await syncSnapshotAndFlags({ detectFlips: true, silent: true })
+        }
+      }
     }
     window.addEventListener('focus', onFocusOrVisible)
     document.addEventListener('visibilitychange', onFocusOrVisible)
@@ -285,7 +293,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onFocusOrVisible)
       clearInterval(intervalId)
     }
-  }, [verifySessionHeartbeat])
+  }, [verifySessionHeartbeat, syncSnapshotAndFlags])
 
   // Optional background auto-sync loop (disabled by default via .env, toggleable in dock)
   const pollTotalSec = Math.max(5, Math.round(APP_CONFIG.pollIntervalMs / 1000))

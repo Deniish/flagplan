@@ -678,6 +678,34 @@ describe('FlagPlan API integration (offline mock Flagsmith)', () => {
       ),
     )
 
+    // Verify Trace sees the live 30% rollout immediately, flags excluded usr_0001 with sampleIncludedUserId,
+    // and evaluates the included user identically to the simulator
+    const traceExcluded = await (
+      await fetch(`${baseUrl}/api/trace`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: 'usr_0001', featureName: 'new_checkout', envApiKey: 'env_prod_key' }),
+      })
+    ).json()
+    assert.equal(traceExcluded.selectedTrace.enabled, false)
+    assert.equal(traceExcluded.selectedTrace.partialRollout.matched, false)
+    assert.equal(traceExcluded.selectedTrace.partialRollout.percentage, 30)
+    assert.ok(traceExcluded.selectedTrace.partialRollout.sampleIncludedUserId)
+
+    const traceIncluded = await (
+      await fetch(`${baseUrl}/api/trace`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: traceExcluded.selectedTrace.partialRollout.sampleIncludedUserId,
+          featureName: 'new_checkout',
+          envApiKey: 'env_prod_key',
+        }),
+      })
+    ).json()
+    assert.equal(traceIncluded.selectedTrace.enabled, true)
+    assert.equal(traceIncluded.selectedTrace.partialRollout.matched, true)
+
     // Verify revert deletes override & newly created rollout segment
     const pctRevert = await fetch(`${baseUrl}/api/proposals/${pctProp.id}/revert`, {
       method: 'POST',

@@ -19,6 +19,7 @@ export default function FlagTraceView({
   selectedUserId,
   selectedEnvKey,
   selectedEnvName,
+  syncToken = null,
   onBackToSimulator,
 }) {
   const [userId, setUserId] = useState(selectedUserId || 'usr_0001')
@@ -95,7 +96,7 @@ export default function FlagTraceView({
     return () => {
       active = false
     }
-  }, [userId, selectedEnvKey])
+  }, [userId, selectedEnvKey, syncToken])
 
   useEffect(() => {
     if (!traceData?.user || !traceData?.evaluations) return
@@ -422,23 +423,42 @@ export default function FlagTraceView({
                             {ev.featureName}
                           </td>
                           <td className="py-3 pr-4">
-                            <span
-                              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                                ev.enabled
-                                  ? 'bg-[#30d158]/15 text-[var(--sem-on-text)]'
-                                  : 'bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]'
-                              }`}
-                            >
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  ev.enabled ? 'bg-[#30d158]' : 'bg-[var(--text-tertiary)]'
+                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  ev.enabled
+                                    ? 'bg-[#30d158]/15 text-[var(--sem-on-text)]'
+                                    : 'bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]'
                                 }`}
-                              />
-                              {ev.enabled ? 'Enabled' : 'Disabled'}
-                            </span>
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    ev.enabled ? 'bg-[#30d158]' : 'bg-[var(--text-tertiary)]'
+                                  }`}
+                                />
+                                {ev.enabled ? 'Enabled' : 'Disabled'}
+                              </span>
+                              {ev.partialRollout && (
+                                <span className="rounded-full bg-[#ff9f0a]/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--sem-hold-text)]">
+                                  PARTIAL {ev.partialRollout.percentage}%
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 text-[12px] text-[var(--text-secondary)]">
-                            {ev.reason}
+                            <div>{ev.reason}</div>
+                            {ev.partialRollout && !ev.partialRollout.matched && ev.partialRollout.sampleIncludedUserId && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setUserId(ev.partialRollout.sampleIncludedUserId)
+                                }}
+                                className="mt-1 inline-flex items-center gap-1 rounded-md border border-[var(--accent)]/40 bg-[var(--bg-selected)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white"
+                              >
+                                Inspect enabled user ({ev.partialRollout.sampleIncludedUserId})
+                              </button>
+                            )}
                           </td>
                         </tr>
                       )

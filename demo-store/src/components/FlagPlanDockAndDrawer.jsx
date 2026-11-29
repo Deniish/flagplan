@@ -349,14 +349,18 @@ export default function FlagPlanDockAndDrawer({
                             <div className="flex items-center gap-1.5">
                               <span
                                 className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                  isOverride
+                                  isOverride || ev.partialRollout
                                     ? 'bg-[var(--sem-warn)]/15 text-[var(--sem-warn-ink)]'
                                     : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
                                 }`}
                               >
                                 {isOverride
-                                  ? `Override: ${ev.matchedSegment?.name || 'segment'}`
-                                  : 'Env default'}
+                                  ? ev.partialRollout
+                                    ? `PARTIAL (${ev.partialRollout.percentage}%)`
+                                    : `Override: ${ev.matchedSegment?.name || 'segment'}`
+                                  : ev.partialRollout
+                                    ? `PARTIAL (${ev.partialRollout.percentage}% skipped)`
+                                    : 'Env default'}
                               </span>
                               <span
                                 className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
@@ -375,6 +379,17 @@ export default function FlagPlanDockAndDrawer({
                             </div>
                           </div>
                           <div className="mt-1 text-[11px] text-[var(--ink-secondary)]">{ev.reason}</div>
+                          {ev.partialRollout &&
+                            !ev.partialRollout.matched &&
+                            ev.partialRollout.sampleIncludedUserId && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectUserId(ev.partialRollout.sampleIncludedUserId)}
+                                className="mt-1.5 inline-flex items-center rounded-md border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white"
+                              >
+                                Switch to enabled user ({ev.partialRollout.sampleIncludedUserId})
+                              </button>
+                            )}
                         </div>
                       )
                     })}

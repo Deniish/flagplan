@@ -1676,6 +1676,7 @@ export default function App() {
               selectedUserId={traceUserId}
               selectedEnvKey={selectedEnvKey}
               selectedEnvName={currentEnv?.name}
+              syncToken={overview}
               onBackToSimulator={() => setActiveTab('plan')}
             />
           ) : activeTab === 'drift' ? (

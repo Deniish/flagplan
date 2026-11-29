@@ -32,7 +32,7 @@ import {
 } from './cryptoVault.js'
 import { POPULATION } from './population.js'
 import { computeSimulationDiff } from './diff.js'
-import { evaluateFeature } from './evaluator.js'
+import { evaluateFeature, isFlagPlanRolloutSegment } from './evaluator.js'
 import { assessRiskAndPlan, explainFlagTrace, parseRolloutPrompt } from './gemini.js'
 import { createProposalStore, verifyAdminPin } from './proposals.js'
 import {
@@ -409,7 +409,9 @@ export function createApp({
     }
     const currentOverrides = fullData.envSegmentOverrides?.[env.api_key]?.[feature.id] || []
 
-    const proposedOverrides = [...currentOverrides]
+    // When planning a new rollout/toggle, ignore FlagPlan's previously materialized rollout segment
+    // so changing 20% -> 50% -> OFF previews cleanly against the user's real segments.
+    const proposedOverrides = currentOverrides.filter((o) => !isFlagPlanRolloutSegment(o.segment))
     if (targetSegment) {
       const idx = proposedOverrides.findIndex((o) => o.segment?.id === targetSegment.id)
       const overrideObj = {
@@ -739,7 +741,7 @@ export function createApp({
     async (req, res) => {
       try {
         const { prompt } = req.validated.body
-        const fullData = await getFullProjectData()
+        const fullData = await getFullProjectData(true)
         const parsed = await parseRolloutPrompt({
           prompt,
           features: fullData.features,
@@ -852,7 +854,7 @@ export function createApp({
         return res.status(404).json({ error: 'Identity not found.', requestId: req.id })
       }
 
-      const fullData = await getFullProjectData()
+      const fullData = await getFullProjectData(true)
       const targetEnv =
         (envApiKey && fullData.environments.find((e) => e.api_key === envApiKey)) ||
         fullData.environments[0]
@@ -872,6 +874,20 @@ export function createApp({
         const overrides = fullData.envSegmentOverrides?.[targetEnv.api_key]?.[feat.id] || []
 
         const evaluation = evaluateFeature(feat, envDefault, overrides, user)
+        if (evaluation.partialRollout && !evaluation.partialRollout.matched) {
+          const sampleMatch = POPULATION.find(
+            (candidate) =>
+              evaluateFeature(feat, envDefault, overrides, candidate).enabled !==
+              Boolean(envDefault.enabled),
+          )
+          if (sampleMatch) {
+            evaluation.partialRollout = {
+              ...evaluation.partialRollout,
+              sampleIncludedUserId: sampleMatch.id,
+              sampleIncludedUserName: sampleMatch.name,
+            }
+          }
+        }
         evaluations.push({
           featureId: feat.id,
           featureName: feat.name,
@@ -910,7 +926,7 @@ export function createApp({
           return res.status(404).json({ error: 'Identity not found.', requestId: req.id })
         }
 
-        const fullData = await getFullProjectData()
+        const fullData = await getFullProjectData(true)
         const targetEnv =
           (envApiKey && fullData.environments.find((e) => e.api_key === envApiKey)) ||
           fullData.environments[0]
