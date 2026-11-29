@@ -10,12 +10,52 @@ import { createProposalStore } from '../src/proposals.js'
 import { invalidateProjectCache } from '../src/flagsmith.js'
 
 function startMockFlagsmith() {
+  const initialPayingSegment = {
+    id: 401,
+    name: 'paying_customers',
+    description: 'Paid tier',
+    rules: [
+      {
+        type: 'ALL',
+        conditions: [{ property: 'plan', operator: 'EQUAL', value: 'paid' }],
+        rules: [],
+      },
+    ],
+  }
+
   const state = {
     prodCheckoutEnabled: false,
     prodSearchOverrideEnabled: true,
     versionsCreated: [],
     failAuth: false,
     extraProjects: [],
+    extraSegments: [],
+    nextId: 9000,
+    prodOverrides: [],
+    devOverrides: [],
+    devFeatureSegments: [],
+  }
+
+  function resetOverrides() {
+    state.extraSegments = []
+    state.prodOverrides = [
+      {
+        id: 6001,
+        feature: 302,
+        segment: 401,
+        featureSegmentId: 8001,
+        enabled: state.prodSearchOverrideEnabled,
+        priority: 1,
+      },
+    ]
+    state.devOverrides = []
+    state.devFeatureSegments = []
+  }
+
+  resetOverrides()
+
+  function allSegments() {
+    return [initialPayingSegment, ...state.extraSegments]
   }
 
   const server = http.createServer((req, res) => {
@@ -74,25 +114,63 @@ function startMockFlagsmith() {
         )
       }
       if (req.method === 'GET' && url === '/projects/100/segments/') {
-        return res.end(
-          JSON.stringify([
-            {
-              id: 401,
-              name: 'paying_customers',
-              description: 'Paid tier',
-              rules: [
-                {
-                  type: 'ALL',
-                  conditions: [{ property: 'plan', operator: 'EQUAL', value: 'paid' }],
-                  rules: [],
-                },
-              ],
-            },
-          ]),
-        )
+        return res.end(JSON.stringify(allSegments()))
+      }
+      if (req.method === 'POST' && url === '/projects/100/segments/') {
+        const seg = {
+          id: ++state.nextId,
+          name: jsonBody.name,
+          description: jsonBody.description || '',
+          rules: jsonBody.rules || [],
+        }
+        state.extraSegments.push(seg)
+        res.statusCode = 201
+        return res.end(JSON.stringify(seg))
+      }
+      const segDetailMatch = url.match(/^\/projects\/100\/segments\/(\d+)\/$/)
+      if (segDetailMatch) {
+        const segId = Number(segDetailMatch[1])
+        if (req.method === 'PATCH' || req.method === 'PUT') {
+          const target = allSegments().find((s) => s.id === segId)
+          if (!target) {
+            res.statusCode = 404
+            return res.end(JSON.stringify({ detail: 'Segment not found' }))
+          }
+          if (jsonBody.name !== undefined) target.name = jsonBody.name
+          if (jsonBody.description !== undefined) target.description = jsonBody.description
+          if (jsonBody.rules !== undefined) target.rules = jsonBody.rules
+          return res.end(JSON.stringify(target))
+        }
+        if (req.method === 'DELETE') {
+          state.extraSegments = state.extraSegments.filter((s) => s.id !== segId)
+          res.statusCode = 204
+          return res.end()
+        }
       }
 
       if (req.method === 'GET' && url === '/environments/env_prod_key/document/') {
+        const docSegments = allSegments().map((seg) => ({
+          id: seg.id,
+          name: seg.name,
+          rules: seg.rules.map((g) => ({
+            ...g,
+            conditions: (g.conditions || []).map((c) => ({ ...c, property_: c.property ?? c.property_ ?? null })),
+            rules: (g.rules || []).map((sg) => ({
+              ...sg,
+              conditions: (sg.conditions || []).map((c) => ({ ...c, property_: c.property ?? c.property_ ?? null })),
+            })),
+          })),
+          feature_states: state.prodOverrides
+            .filter((o) => o.segment === seg.id)
+            .map((o) => ({
+              django_id: o.id,
+              feature: { id: o.feature, name: o.feature === 301 ? 'new_checkout' : 'fast_search' },
+              enabled: o.enabled,
+              feature_state_value: null,
+              feature_segment: { id: o.featureSegmentId, segment: o.segment, priority: o.priority ?? 0 },
+            })),
+        }))
+
         return res.end(
           JSON.stringify({
             id: 200,
@@ -115,34 +193,43 @@ function startMockFlagsmith() {
             ],
             project: {
               id: 100,
-              segments: [
-                {
-                  id: 401,
-                  name: 'paying_customers',
-                  rules: [
-                    {
-                      type: 'ALL',
-                      conditions: [{ property_: 'plan', operator: 'EQUAL', value: 'paid' }],
-                      rules: [],
-                    },
-                  ],
-                  feature_states: [
-                    {
-                      django_id: 6001,
-                      feature: { id: 302, name: 'fast_search' },
-                      enabled: state.prodSearchOverrideEnabled,
-                      feature_state_value: null,
-                      feature_segment: { priority: 1 },
-                    },
-                  ],
-                },
-              ],
+              segments: docSegments,
             },
           }),
         )
       }
 
+      if (req.method === 'GET' && url === '/environments/env_prod_key/featurestates/') {
+        return res.end(
+          JSON.stringify([
+            { id: 5001, feature: 301, enabled: state.prodCheckoutEnabled, feature_state_value: null, feature_segment: null },
+            { id: 5002, feature: 302, enabled: false, feature_state_value: null, feature_segment: null },
+            ...state.prodOverrides.map((o) => ({
+              id: o.id,
+              feature: o.feature,
+              enabled: o.enabled,
+              feature_state_value: null,
+              feature_segment: { id: o.featureSegmentId, segment: o.segment, priority: o.priority ?? 0 },
+            })),
+          ]),
+        )
+      }
+
       if (req.method === 'GET' && url === '/environments/env_dev_key/document/') {
+        const docSegments = allSegments().map((seg) => ({
+          id: seg.id,
+          name: seg.name,
+          rules: seg.rules,
+          feature_states: state.devOverrides
+            .filter((o) => o.segment === seg.id)
+            .map((o) => ({
+              django_id: o.id,
+              feature: { id: o.feature, name: o.feature === 301 ? 'new_checkout' : 'fast_search' },
+              enabled: o.enabled,
+              feature_state_value: null,
+              feature_segment: { id: o.featureSegmentId, segment: o.segment, priority: 0 },
+            })),
+        }))
         return res.end(
           JSON.stringify({
             id: 201,
@@ -151,34 +238,179 @@ function startMockFlagsmith() {
               { django_id: 5011, feature: { id: 301, name: 'new_checkout' }, enabled: true, feature_segment: null },
               { django_id: 5012, feature: { id: 302, name: 'fast_search' }, enabled: false, feature_segment: null },
             ],
-            project: { id: 100, segments: [] },
+            project: { id: 100, segments: docSegments },
           }),
         )
       }
 
-      // v2 Versioning endpoints
-      if (req.method === 'POST' && url === '/environments/200/features/301/versions/') {
+      if (req.method === 'GET' && url === '/environments/env_dev_key/featurestates/') {
+        return res.end(
+          JSON.stringify([
+            { id: 5011, feature: 301, enabled: true, feature_state_value: null, feature_segment: null },
+            { id: 5012, feature: 302, enabled: false, feature_state_value: null, feature_segment: null },
+            ...state.devOverrides.map((o) => ({
+              id: o.id,
+              feature: o.feature,
+              enabled: o.enabled,
+              feature_state_value: null,
+              feature_segment: { id: o.featureSegmentId, segment: o.segment, priority: 0 },
+            })),
+          ]),
+        )
+      }
+
+      // Legacy v1 feature-segments + featurestates
+      if (req.method === 'GET' && url === '/features/feature-segments/') {
+        const isDev = req.url.includes('environment=201')
+        const list = isDev
+          ? state.devFeatureSegments
+          : state.prodOverrides.map((o) => ({
+              id: o.featureSegmentId,
+              feature: o.feature,
+              segment: o.segment,
+              environment: 200,
+              priority: o.priority ?? 0,
+            }))
+        return res.end(JSON.stringify(list))
+      }
+      if (req.method === 'POST' && url === '/features/feature-segments/') {
+        const fsSeg = {
+          id: ++state.nextId,
+          feature: Number(jsonBody.feature),
+          segment: Number(jsonBody.segment),
+          environment: Number(jsonBody.environment),
+          priority: 0,
+        }
+        state.devFeatureSegments.push(fsSeg)
+        res.statusCode = 201
+        return res.end(JSON.stringify(fsSeg))
+      }
+      const delFsSegMatch = url.match(/^\/features\/feature-segments\/(\d+)\/$/)
+      if (req.method === 'DELETE' && delFsSegMatch) {
+        const fsSegId = Number(delFsSegMatch[1])
+        state.devFeatureSegments = state.devFeatureSegments.filter((s) => s.id !== fsSegId)
+        state.devOverrides = state.devOverrides.filter((o) => o.featureSegmentId !== fsSegId)
+        res.statusCode = 204
+        return res.end()
+      }
+      if (req.method === 'POST' && url === '/features/featurestates/') {
+        const fsSeg = state.devFeatureSegments.find((s) => s.id === Number(jsonBody.feature_segment))
+        const ov = {
+          id: ++state.nextId,
+          feature: Number(jsonBody.feature),
+          segment: fsSeg ? fsSeg.segment : null,
+          featureSegmentId: Number(jsonBody.feature_segment),
+          enabled: Boolean(jsonBody.enabled),
+        }
+        state.devOverrides.push(ov)
+        res.statusCode = 201
+        return res.end(JSON.stringify(ov))
+      }
+
+      // v2 Versioning endpoints (generic featureId)
+      const createVerMatch = url.match(/^\/environments\/200\/features\/(\d+)\/versions\/$/)
+      if (req.method === 'POST' && createVerMatch) {
+        const fid = Number(createVerMatch[1])
         const uuid = crypto.randomUUID()
-        state.versionsCreated.push({ uuid, enabled: state.prodCheckoutEnabled })
+        const draftStates = [
+          {
+            id: 7000 + fid,
+            feature: fid,
+            enabled: fid === 301 ? state.prodCheckoutEnabled : false,
+            feature_segment: null,
+          },
+          ...state.prodOverrides
+            .filter((o) => o.feature === fid)
+            .map((o) => ({
+              id: o.id,
+              feature: fid,
+              enabled: o.enabled,
+              feature_segment: { id: o.featureSegmentId, segment: o.segment, priority: o.priority ?? 0 },
+            })),
+        ]
+        state.versionsCreated.push({
+          uuid,
+          featureId: fid,
+          defaultEnabled: fid === 301 ? state.prodCheckoutEnabled : false,
+          draftStates,
+        })
         res.statusCode = 201
         return res.end(JSON.stringify({ uuid, published: false }))
       }
-      const fsMatch = url.match(/^\/environments\/200\/features\/301\/versions\/([^/]+)\/featurestates\/$/)
-      if (req.method === 'GET' && fsMatch) {
-        return res.end(
-          JSON.stringify([{ id: 7001, feature: 301, enabled: state.prodCheckoutEnabled, feature_segment: null }]),
-        )
+
+      const verFsListMatch = url.match(/^\/environments\/200\/features\/(\d+)\/versions\/([^/]+)\/featurestates\/$/)
+      if (verFsListMatch) {
+        const fid = Number(verFsListMatch[1])
+        const v = state.versionsCreated.find((x) => x.uuid === verFsListMatch[2])
+        if (req.method === 'GET') {
+          return res.end(JSON.stringify(v ? v.draftStates : []))
+        }
+        if (req.method === 'POST' && v) {
+          const newFs = {
+            id: ++state.nextId,
+            feature: fid,
+            enabled: Boolean(jsonBody.enabled),
+            feature_segment: {
+              id: ++state.nextId,
+              segment: Number(jsonBody.feature_segment?.segment),
+              priority: Number(jsonBody.feature_segment?.priority ?? 0),
+            },
+          }
+          v.draftStates.push(newFs)
+          res.statusCode = 201
+          return res.end(JSON.stringify(newFs))
+        }
       }
-      const patchMatch = url.match(/^\/environments\/200\/features\/301\/versions\/([^/]+)\/featurestates\/7001\/$/)
-      if (req.method === 'PATCH' && patchMatch) {
-        const v = state.versionsCreated.find((x) => x.uuid === patchMatch[1])
-        if (v && typeof jsonBody.enabled === 'boolean') v.enabled = jsonBody.enabled
-        return res.end(JSON.stringify({ id: 7001, enabled: v?.enabled }))
+
+      const verFsDetailMatch = url.match(/^\/environments\/200\/features\/(\d+)\/versions\/([^/]+)\/featurestates\/(\d+)\/$/)
+      if (verFsDetailMatch) {
+        const v = state.versionsCreated.find((x) => x.uuid === verFsDetailMatch[2])
+        const fsId = Number(verFsDetailMatch[3])
+        if (req.method === 'PATCH' && v) {
+          const item = v.draftStates.find((s) => s.id === fsId)
+          if (item && typeof jsonBody.enabled === 'boolean') {
+            item.enabled = jsonBody.enabled
+          }
+          if (item && !item.feature_segment && typeof jsonBody.enabled === 'boolean') {
+            v.defaultEnabled = jsonBody.enabled
+          }
+          return res.end(JSON.stringify(item || { id: fsId }))
+        }
+        if (req.method === 'DELETE' && v) {
+          v.draftStates = v.draftStates.filter((s) => s.id !== fsId)
+          res.statusCode = 204
+          return res.end()
+        }
       }
-      const pubMatch = url.match(/^\/environments\/200\/features\/301\/versions\/([^/]+)\/publish\/$/)
+
+      const pubMatch = url.match(/^\/environments\/200\/features\/(\d+)\/versions\/([^/]+)\/publish\/$/)
       if (req.method === 'POST' && pubMatch) {
-        const v = state.versionsCreated.find((x) => x.uuid === pubMatch[1])
-        if (v) state.prodCheckoutEnabled = v.enabled
+        const fid = Number(pubMatch[1])
+        const v = state.versionsCreated.find((x) => x.uuid === pubMatch[2])
+        if (v) {
+          const defState = v.draftStates.find((s) => !s.feature_segment)
+          if (fid === 301 && defState) {
+            state.prodCheckoutEnabled = defState.enabled
+          }
+          state.prodOverrides = state.prodOverrides
+            .filter((o) => o.feature !== fid)
+            .concat(
+              v.draftStates
+                .filter((s) => Boolean(s.feature_segment))
+                .map((s) => ({
+                  id: s.id,
+                  feature: fid,
+                  segment: Number(s.feature_segment.segment),
+                  featureSegmentId: Number(s.feature_segment.id),
+                  enabled: Boolean(s.enabled),
+                  priority: s.feature_segment.priority ?? 0,
+                })),
+            )
+          if (fid === 302) {
+            const searchOv = state.prodOverrides.find((o) => o.feature === 302 && o.segment === 401)
+            if (searchOv) state.prodSearchOverrideEnabled = searchOv.enabled
+          }
+        }
         return res.end(JSON.stringify({ live_from: new Date().toISOString() }))
       }
 
@@ -187,7 +419,7 @@ function startMockFlagsmith() {
     })
   })
 
-  return { server, state }
+  return { server, state, resetOverrides }
 }
 
 describe('FlagPlan API integration (offline mock Flagsmith)', () => {
@@ -222,6 +454,7 @@ describe('FlagPlan API integration (offline mock Flagsmith)', () => {
     mock.state.prodCheckoutEnabled = false
     mock.state.prodSearchOverrideEnabled = true
     mock.state.failAuth = false
+    mock.resetOverrides()
     process.env.DEMO_MODE = 'false'
     if (fs.existsSync(auditFile)) fs.unlinkSync(auditFile)
     store = createProposalStore({ auditFilePath: auditFile, ttlMs: 10_000 })
@@ -285,24 +518,24 @@ describe('FlagPlan API integration (offline mock Flagsmith)', () => {
     })
     assert.equal(oldApply.status, 404)
 
-    // 2. Partial rollout or segment override proposal is rejected (v1)
-    const partialRes = await fetch(`${baseUrl}/api/proposals`, {
+    // 2. Semantic change mismatch is rejected with 400 (SEGMENT_OVERRIDE missing segmentId)
+    const badMismatch = await fetch(`${baseUrl}/api/proposals`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         envApiKey: 'env_prod_key',
         featureId: 301,
         change: {
-          type: 'ENV_DEFAULT',
+          type: 'SEGMENT_OVERRIDE',
           featureId: 301,
           envApiKey: 'env_prod_key',
           enabled: true,
           segmentId: null,
-          rolloutPercentage: 30,
+          rolloutPercentage: 100,
         },
       }),
     })
-    assert.equal(partialRes.status, 400)
+    assert.equal(badMismatch.status, 400)
 
     // 3. Create valid ENV_DEFAULT 100% proposal
     const createRes = await fetch(`${baseUrl}/api/proposals`, {
@@ -363,6 +596,136 @@ describe('FlagPlan API integration (offline mock Flagsmith)', () => {
     assert.ok(types.includes('approved'))
     assert.ok(types.includes('applied'))
     assert.ok(types.includes('reverted'))
+    await new Promise((r) => appServer.close(r))
+    appServer = null
+  })
+
+  it('applies and reverts direct segment overrides and partial percentage rollouts (PERCENTAGE_SPLIT) across v2 and legacy environments', async () => {
+    // 1. Direct SEGMENT_OVERRIDE on v2 Production (new_checkout for paying_customers)
+    const segCreate = await fetch(`${baseUrl}/api/proposals`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        envApiKey: 'env_prod_key',
+        featureId: 301,
+        change: {
+          type: 'SEGMENT_OVERRIDE',
+          featureId: 301,
+          envApiKey: 'env_prod_key',
+          enabled: true,
+          segmentId: 401,
+          rolloutPercentage: 100,
+        },
+      }),
+    })
+    assert.equal(segCreate.status, 201)
+    const { proposal: segProp } = await segCreate.json()
+    assert.equal(segProp.previousState.kind, 'SEGMENT_OVERRIDE')
+    assert.equal(segProp.previousState.existed, false)
+
+    const segApprove = await fetch(`${baseUrl}/api/proposals/${segProp.id}/approve`, {
+      method: 'POST',
+      headers: { 'x-admin-pin': 'pin-9999' },
+    })
+    assert.equal(segApprove.status, 200)
+    assert.ok(mock.state.prodOverrides.some((o) => o.feature === 301 && o.segment === 401 && o.enabled === true))
+
+    const segRevert = await fetch(`${baseUrl}/api/proposals/${segProp.id}/revert`, {
+      method: 'POST',
+      headers: { 'x-admin-pin': 'pin-9999' },
+    })
+    assert.equal(segRevert.status, 200)
+    assert.equal(mock.state.prodOverrides.some((o) => o.feature === 301 && o.segment === 401), false)
+
+    // 2. Partial Rollout: 30% of paying_customers on v2 Production
+    const pctCreate = await fetch(`${baseUrl}/api/proposals`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        envApiKey: 'env_prod_key',
+        featureId: 301,
+        change: {
+          type: 'SEGMENT_OVERRIDE',
+          featureId: 301,
+          envApiKey: 'env_prod_key',
+          enabled: true,
+          segmentId: 401,
+          rolloutPercentage: 30,
+        },
+      }),
+    })
+    assert.equal(pctCreate.status, 201)
+    const { proposal: pctProp } = await pctCreate.json()
+    assert.equal(pctProp.previousState.kind, 'PARTIAL_ROLLOUT')
+    assert.equal(pctProp.previousState.rolloutSegmentName, 'flagplan_new_checkout_paying_customers_pct')
+
+    const pctApprove = await fetch(`${baseUrl}/api/proposals/${pctProp.id}/approve`, {
+      method: 'POST',
+      headers: { 'x-admin-pin': 'pin-9999' },
+    })
+    assert.equal(pctApprove.status, 200)
+    const pctApproveBody = await pctApprove.json()
+    assert.equal(pctApproveBody.result.rolloutSegmentName, 'flagplan_new_checkout_paying_customers_pct')
+    const createdRolloutSeg = mock.state.extraSegments.find(
+      (s) => s.name === 'flagplan_new_checkout_paying_customers_pct',
+    )
+    assert.ok(createdRolloutSeg)
+    assert.equal(createdRolloutSeg.rules[0].rules[0].conditions[1].operator, 'PERCENTAGE_SPLIT')
+    assert.equal(createdRolloutSeg.rules[0].rules[0].conditions[1].value, '30')
+    assert.ok(
+      mock.state.prodOverrides.some(
+        (o) => o.feature === 301 && o.segment === createdRolloutSeg.id && o.enabled === true,
+      ),
+    )
+
+    // Verify revert deletes override & newly created rollout segment
+    const pctRevert = await fetch(`${baseUrl}/api/proposals/${pctProp.id}/revert`, {
+      method: 'POST',
+      headers: { 'x-admin-pin': 'pin-9999' },
+    })
+    assert.equal(pctRevert.status, 200)
+    assert.equal(
+      mock.state.prodOverrides.some((o) => o.feature === 301 && o.segment === createdRolloutSeg.id),
+      false,
+    )
+    assert.equal(
+      mock.state.extraSegments.some((s) => s.name === 'flagplan_new_checkout_paying_customers_pct'),
+      false,
+    )
+
+    // 3. Direct SEGMENT_OVERRIDE on legacy non-v2 Development environment
+    const devCreate = await fetch(`${baseUrl}/api/proposals`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        envApiKey: 'env_dev_key',
+        featureId: 301,
+        change: {
+          type: 'SEGMENT_OVERRIDE',
+          featureId: 301,
+          envApiKey: 'env_dev_key',
+          enabled: false,
+          segmentId: 401,
+          rolloutPercentage: 100,
+        },
+      }),
+    })
+    assert.equal(devCreate.status, 201)
+    const { proposal: devProp } = await devCreate.json()
+    const devApprove = await fetch(`${baseUrl}/api/proposals/${devProp.id}/approve`, {
+      method: 'POST',
+      headers: { 'x-admin-pin': 'pin-9999' },
+    })
+    assert.equal(devApprove.status, 200)
+    assert.ok(mock.state.devOverrides.some((o) => o.feature === 301 && o.segment === 401 && o.enabled === false))
+
+    const devRevert = await fetch(`${baseUrl}/api/proposals/${devProp.id}/revert`, {
+      method: 'POST',
+      headers: { 'x-admin-pin': 'pin-9999' },
+    })
+    assert.equal(devRevert.status, 200)
+    assert.equal(mock.state.devOverrides.length, 0)
+
     await new Promise((r) => appServer.close(r))
     appServer = null
   })

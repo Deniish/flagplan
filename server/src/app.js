@@ -10,6 +10,12 @@ import {
   createOrGetProject,
   getFullProjectData,
   updateFeatureState,
+  buildRolloutSegmentName,
+  ensureRolloutSegment,
+  restoreSegment,
+  deleteSegment,
+  updateSegmentOverride,
+  deleteSegmentOverride,
 } from './flagsmith.js'
 import {
   VAULT_COOKIE_NAME,
@@ -101,13 +107,120 @@ function validateApplyableChange(change) {
   if (!change || typeof change !== 'object') {
     return 'A structured Change object is required.'
   }
-  if (change.type !== 'ENV_DEFAULT' || change.segmentId != null) {
-    return 'Segment overrides are preview-only for now.'
+  if (change.type === 'SEGMENT_OVERRIDE' && change.segmentId == null) {
+    return 'A target segment is required for a segment override.'
   }
-  if (change.rolloutPercentage !== 100) {
-    return 'Partial rollouts are preview-only for now.'
+  if (change.type === 'ENV_DEFAULT' && change.segmentId != null) {
+    return 'Environment defaults cannot specify a target segment.'
+  }
+  if (change.enabled && (change.rolloutPercentage < 1 || change.rolloutPercentage > 100)) {
+    return 'Rollout percentage must be between 1% and 100%.'
   }
   return null
+}
+
+function resolveProposalKind(change) {
+  if (change.enabled && change.rolloutPercentage < 100) {
+    return 'PARTIAL_ROLLOUT'
+  }
+  if (change.type === 'SEGMENT_OVERRIDE') {
+    return 'SEGMENT_OVERRIDE'
+  }
+  return 'ENV_DEFAULT'
+}
+
+function captureLiveTargetState({ fullData, env, feature, targetSegment, change }) {
+  const envStates = fullData.envFeatureStates[env.api_key] || []
+  const liveState = envStates.find((s) => s.feature === feature.id)
+  const defaultEnabled = liveState ? Boolean(liveState.enabled) : false
+  const defaultValue = liveState ? (liveState.feature_state_value ?? null) : null
+  const overrides = fullData.envSegmentOverrides?.[env.api_key]?.[feature.id] || []
+  const kind = resolveProposalKind(change)
+
+  if (kind === 'ENV_DEFAULT') {
+    return {
+      kind,
+      enabled: defaultEnabled,
+      value: defaultValue,
+      featureStateId: liveState?.id ?? null,
+    }
+  }
+
+  if (kind === 'SEGMENT_OVERRIDE') {
+    const existing = overrides.find((o) => Number(o.segment?.id) === Number(change.segmentId)) || null
+    return {
+      kind,
+      segmentId: Number(change.segmentId),
+      segmentName: targetSegment?.name || existing?.segment?.name || null,
+      existed: Boolean(existing),
+      enabled: existing ? Boolean(existing.enabled) : defaultEnabled,
+      value: existing ? (existing.value ?? null) : null,
+      featureStateId: existing?.id ?? null,
+      featureSegmentId: existing?.featureSegmentId ?? null,
+    }
+  }
+
+  const rolloutSegmentName = buildRolloutSegmentName(feature.name, targetSegment?.name || null)
+  const existingRolloutSeg =
+    (fullData.segments || []).find((s) => s.name === rolloutSegmentName) || null
+  const existingOverride = existingRolloutSeg
+    ? overrides.find((o) => Number(o.segment?.id) === Number(existingRolloutSeg.id)) || null
+    : null
+
+  return {
+    kind,
+    targetSegmentId: targetSegment?.id ?? null,
+    targetSegmentName: targetSegment?.name ?? null,
+    rolloutSegmentName,
+    rolloutSegmentId: existingRolloutSeg?.id ?? null,
+    previousSegmentRules: existingRolloutSeg?.rules ?? null,
+    previousSegmentDescription: existingRolloutSeg?.description ?? null,
+    existed: Boolean(existingOverride),
+    enabled: existingOverride ? Boolean(existingOverride.enabled) : defaultEnabled,
+    value: existingOverride ? (existingOverride.value ?? null) : null,
+    featureStateId: existingOverride?.id ?? null,
+    featureSegmentId: existingOverride?.featureSegmentId ?? null,
+  }
+}
+
+function hasTargetStateDrifted({ fullData, env, proposal }) {
+  const prev = proposal.previousState || {}
+  const kind = prev.kind || 'ENV_DEFAULT'
+  const envStates = fullData.envFeatureStates[env.api_key] || []
+  const liveState = envStates.find((s) => s.feature === proposal.featureId)
+  const overrides = fullData.envSegmentOverrides?.[env.api_key]?.[proposal.featureId] || []
+
+  if (kind === 'ENV_DEFAULT') {
+    const liveEnabled = liveState ? Boolean(liveState.enabled) : false
+    const liveValue = liveState ? (liveState.feature_state_value ?? null) : null
+    return (
+      liveEnabled !== Boolean(prev.enabled) ||
+      JSON.stringify(liveValue) !== JSON.stringify(prev.value ?? null)
+    )
+  }
+
+  if (kind === 'SEGMENT_OVERRIDE') {
+    const liveOverride =
+      overrides.find((o) => Number(o.segment?.id) === Number(proposal.change.segmentId)) || null
+    if (Boolean(liveOverride) !== Boolean(prev.existed)) return true
+    if (
+      liveOverride &&
+      (Boolean(liveOverride.enabled) !== Boolean(prev.enabled) ||
+        JSON.stringify(liveOverride.value ?? null) !== JSON.stringify(prev.value ?? null))
+    ) {
+      return true
+    }
+    return false
+  }
+
+  const liveRolloutSeg =
+    (fullData.segments || []).find((s) => s.name === prev.rolloutSegmentName) || null
+  const liveOverride = liveRolloutSeg
+    ? overrides.find((o) => Number(o.segment?.id) === Number(liveRolloutSeg.id)) || null
+    : null
+  if (Boolean(liveOverride) !== Boolean(prev.existed)) return true
+  if (liveOverride && Boolean(liveOverride.enabled) !== Boolean(prev.enabled)) return true
+  return false
 }
 
 function getEffectiveDemoMode() {
@@ -832,7 +945,7 @@ export function createApp({
           })
         }
 
-        const { env, feature, liveState, currentEnvState, diff } = await computeServerSimulation({
+        const { fullData, env, feature, targetSegment, diff } = await computeServerSimulation({
           envApiKey,
           featureId,
           proposedEnabled: change.enabled,
@@ -841,17 +954,21 @@ export function createApp({
           forceRefresh: true,
         })
 
+        const previousState = captureLiveTargetState({
+          fullData,
+          env,
+          feature,
+          targetSegment,
+          change,
+        })
+
         const proposal = await proposalStore.createProposal({
           envApiKey: env.api_key,
           envName: env.name,
           featureId: feature.id,
           featureName: feature.name,
           change,
-          previousState: {
-            enabled: currentEnvState.enabled,
-            value: currentEnvState.value,
-            featureStateId: liveState?.id ?? null,
-          },
+          previousState,
           simulationSummary: diff.summary,
         })
 
@@ -919,13 +1036,8 @@ export function createApp({
         }
         const envStates = fullData.envFeatureStates[env.api_key] || []
         const liveState = envStates.find((s) => s.feature === proposal.featureId)
-        const liveEnabled = liveState ? Boolean(liveState.enabled) : false
-        const liveValue = liveState ? liveState.feature_state_value ?? null : null
 
-        if (
-          liveEnabled !== proposal.previousState.enabled ||
-          JSON.stringify(liveValue) !== JSON.stringify(proposal.previousState.value ?? null)
-        ) {
+        if (hasTargetStateDrifted({ fullData, env, proposal })) {
           proposal.status = 'REJECTED'
           await proposalStore.saveProposal?.(proposal)
           await proposalStore.appendAuditEvent({
@@ -953,12 +1065,56 @@ export function createApp({
           summary: `Human sign-off approved for ${proposal.featureName} in ${proposal.envName}`,
         })
 
-        const result = await updateFeatureState({
-          env,
-          featureId: proposal.featureId,
-          featureStateId: liveState?.id ?? proposal.previousState.featureStateId,
-          enabled: proposal.change.enabled,
-        })
+        const kind = proposal.previousState?.kind || resolveProposalKind(proposal.change)
+        let result
+        let appliedSummary = `Applied ${proposal.change.enabled ? 'ENABLED' : 'DISABLED'} to ${proposal.featureName} in ${proposal.envName}`
+
+        if (kind === 'PARTIAL_ROLLOUT') {
+          const feature = fullData.features.find((f) => f.id === proposal.featureId) || {
+            id: proposal.featureId,
+            name: proposal.featureName,
+          }
+          const targetSegment =
+            proposal.change.segmentId != null
+              ? fullData.segments.find((s) => Number(s.id) === Number(proposal.change.segmentId)) || null
+              : null
+          const ensured = await ensureRolloutSegment({
+            projectId: fullData.project.id,
+            feature,
+            targetSegment,
+            rolloutPercentage: proposal.change.rolloutPercentage,
+          })
+          const overrideRes = await updateSegmentOverride({
+            env,
+            featureId: proposal.featureId,
+            segmentId: ensured.segment.id,
+            enabled: true,
+          })
+          result = {
+            ...overrideRes,
+            rolloutSegmentId: ensured.segment.id,
+            rolloutSegmentName: ensured.segment.name,
+            rolloutSegmentCreated: ensured.created,
+            rolloutPercentage: proposal.change.rolloutPercentage,
+          }
+          appliedSummary = `Applied ${proposal.change.rolloutPercentage}% staged rollout (${targetSegment?.name || 'All users'} via ${ensured.segment.name}) to ${proposal.featureName} in ${proposal.envName}`
+        } else if (kind === 'SEGMENT_OVERRIDE') {
+          result = await updateSegmentOverride({
+            env,
+            featureId: proposal.featureId,
+            segmentId: proposal.change.segmentId,
+            enabled: proposal.change.enabled,
+          })
+          const segLabel = proposal.previousState?.segmentName || `segment #${proposal.change.segmentId}`
+          appliedSummary = `Applied segment override (${segLabel}: ${proposal.change.enabled ? 'ENABLED' : 'DISABLED'}) to ${proposal.featureName} in ${proposal.envName}`
+        } else {
+          result = await updateFeatureState({
+            env,
+            featureId: proposal.featureId,
+            featureStateId: liveState?.id ?? proposal.previousState.featureStateId,
+            enabled: proposal.change.enabled,
+          })
+        }
 
         proposal.status = 'APPLIED'
         proposal.appliedAt = new Date().toISOString()
@@ -972,7 +1128,7 @@ export function createApp({
           featureName: proposal.featureName,
           envApiKey: proposal.envApiKey,
           envName: proposal.envName,
-          summary: `Applied ${proposal.change.enabled ? 'ENABLED' : 'DISABLED'} to ${proposal.featureName} in ${proposal.envName}`,
+          summary: appliedSummary,
         })
 
         res.json({
@@ -1051,13 +1207,76 @@ export function createApp({
         }
         const envStates = fullData.envFeatureStates[env.api_key] || []
         const liveState = envStates.find((s) => s.feature === proposal.featureId)
+        const prev = proposal.previousState || {}
+        const kind = prev.kind || resolveProposalKind(proposal.change)
 
-        const result = await updateFeatureState({
-          env,
-          featureId: proposal.featureId,
-          featureStateId: liveState?.id ?? proposal.previousState.featureStateId,
-          enabled: proposal.previousState.enabled,
-        })
+        let result
+        let revertSummary = `Reverted ${proposal.featureName} in ${proposal.envName} back to ${prev.enabled ? 'ENABLED' : 'DISABLED'}`
+
+        if (kind === 'PARTIAL_ROLLOUT') {
+          const rolloutSegId =
+            proposal.applyResult?.rolloutSegmentId ||
+            (fullData.segments || []).find((s) => s.name === prev.rolloutSegmentName)?.id ||
+            null
+          if (rolloutSegId) {
+            if (prev.existed) {
+              if (prev.previousSegmentRules) {
+                await restoreSegment({
+                  projectId: fullData.project.id,
+                  segmentId: rolloutSegId,
+                  name: prev.rolloutSegmentName,
+                  description: prev.previousSegmentDescription || '',
+                  rules: prev.previousSegmentRules,
+                })
+              }
+              result = await updateSegmentOverride({
+                env,
+                featureId: proposal.featureId,
+                segmentId: rolloutSegId,
+                enabled: Boolean(prev.enabled),
+              })
+            } else {
+              result = await deleteSegmentOverride({
+                env,
+                featureId: proposal.featureId,
+                segmentId: rolloutSegId,
+              })
+              if (proposal.applyResult?.rolloutSegmentCreated && fullData.project?.id) {
+                await deleteSegment({
+                  projectId: fullData.project.id,
+                  segmentId: rolloutSegId,
+                }).catch(() => {})
+              }
+            }
+          } else {
+            result = { deleted: false }
+          }
+          revertSummary = `Reverted ${proposal.change.rolloutPercentage}% staged rollout on ${proposal.featureName} in ${proposal.envName}`
+        } else if (kind === 'SEGMENT_OVERRIDE') {
+          if (prev.existed) {
+            result = await updateSegmentOverride({
+              env,
+              featureId: proposal.featureId,
+              segmentId: proposal.change.segmentId,
+              enabled: Boolean(prev.enabled),
+            })
+            revertSummary = `Reverted segment override (${prev.segmentName || proposal.change.segmentId}) on ${proposal.featureName} in ${proposal.envName} back to ${prev.enabled ? 'ENABLED' : 'DISABLED'}`
+          } else {
+            result = await deleteSegmentOverride({
+              env,
+              featureId: proposal.featureId,
+              segmentId: proposal.change.segmentId,
+            })
+            revertSummary = `Removed segment override (${prev.segmentName || proposal.change.segmentId}) on ${proposal.featureName} in ${proposal.envName}`
+          }
+        } else {
+          result = await updateFeatureState({
+            env,
+            featureId: proposal.featureId,
+            featureStateId: liveState?.id ?? prev.featureStateId,
+            enabled: prev.enabled,
+          })
+        }
 
         proposal.status = 'REVERTED'
         proposal.revertedAt = new Date().toISOString()
@@ -1070,7 +1289,7 @@ export function createApp({
           featureName: proposal.featureName,
           envApiKey: proposal.envApiKey,
           envName: proposal.envName,
-          summary: `Reverted ${proposal.featureName} in ${proposal.envName} back to ${proposal.previousState.enabled ? 'ENABLED' : 'DISABLED'}`,
+          summary: revertSummary,
         })
 
         res.json({

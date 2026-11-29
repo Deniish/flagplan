@@ -15,6 +15,7 @@ import {
   ProposalCreateBodySchema,
   ProposalIdParamSchema,
 } from '../src/schemas.js'
+import { buildRolloutSegmentName, buildRolloutSegmentRules } from '../src/flagsmith.js'
 
 describe('evaluator.js', () => {
   const identity = {
@@ -236,6 +237,45 @@ describe('schemas.js', () => {
         },
       }).success,
       true,
+    )
+  })
+})
+
+describe('flagsmith.js rollout helpers', () => {
+  it('builds deterministic segment names and Flagsmith PERCENTAGE_SPLIT rule graphs', () => {
+    assert.equal(
+      buildRolloutSegmentName('new_checkout', 'paying_customers'),
+      'flagplan_new_checkout_paying_customers_pct',
+    )
+    assert.equal(buildRolloutSegmentName('fast_search', null), 'flagplan_fast_search_all_pct')
+
+    const allRules = buildRolloutSegmentRules({ targetSegment: null, rolloutPercentage: 15 })
+    assert.equal(allRules.length, 1)
+    assert.equal(allRules[0].rules[0].conditions[0].operator, 'PERCENTAGE_SPLIT')
+    assert.equal(allRules[0].rules[0].conditions[0].property, null)
+    assert.equal(allRules[0].rules[0].conditions[0].value, '15')
+
+    const combinedRules = buildRolloutSegmentRules({
+      targetSegment: {
+        id: 401,
+        name: 'paying_customers',
+        rules: [
+          {
+            type: 'ALL',
+            conditions: [],
+            rules: [{ type: 'ALL', conditions: [{ property: 'plan', operator: 'EQUAL', value: 'paid' }], rules: [] }],
+          },
+        ],
+      },
+      rolloutPercentage: 30,
+    })
+    const conds = combinedRules[0].rules[0].conditions
+    assert.equal(conds.length, 2)
+    assert.deepEqual(conds[0], { operator: 'EQUAL', property: 'plan', value: 'paid' })
+    assert.deepEqual(conds[1], { operator: 'PERCENTAGE_SPLIT', property: null, value: '30' })
+    assert.equal(
+      identityInSegment({ id: 901, rules: combinedRules }, { id: 'usr_0001', traits: { plan: 'free' } }),
+      false,
     )
   })
 })

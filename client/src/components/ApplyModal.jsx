@@ -8,6 +8,7 @@ export default function ApplyModal({
   onClose,
   feature,
   env,
+  targetSegment = null,
   proposedChange,
   applyDisabledReason = '',
   proposal,
@@ -160,7 +161,16 @@ export default function ApplyModal({
             <div className="mt-4 space-y-1 rounded-xl bg-[var(--bg-panel-subtle)] p-3 text-left font-mono text-[12px] text-[var(--text-secondary)]">
               <div>Proposal: {proposal?.id}</div>
               <div>Reverted: {revertResult.revertedAt}</div>
-              <div>Restored: {proposal?.previousState?.enabled ? 'Enabled' : 'Disabled'}</div>
+              <div>
+                Restored:{' '}
+                {proposal?.previousState?.kind &&
+                proposal.previousState.kind !== 'ENV_DEFAULT' &&
+                !proposal.previousState.existed
+                  ? 'Removed Flagsmith override (env default)'
+                  : proposal?.previousState?.enabled
+                    ? 'Enabled'
+                    : 'Disabled'}
+              </div>
             </div>
             <button
               type="button"
@@ -185,8 +195,13 @@ export default function ApplyModal({
             <div className="mt-4 space-y-1 rounded-xl bg-[var(--bg-panel-subtle)] p-3 text-left font-mono text-[12px] text-[var(--text-secondary)]">
               <div>Proposal: {proposal?.id}</div>
               {applyResult.result?.version && <div>Version: {applyResult.result.version}</div>}
+              {applyResult.result?.rolloutSegmentName && (
+                <div>Rollout segment: {applyResult.result.rolloutSegmentName}</div>
+              )}
               <div>Published: {applyResult.appliedAt}</div>
-              <div>State: {proposedState?.enabled ? 'Enabled' : 'Disabled'}</div>
+              <div>
+                State: {proposedState?.enabled ? `Enabled (${rolloutPercentage}%)` : 'Disabled'}
+              </div>
             </div>
             <form
               onSubmit={(e) => {
@@ -271,9 +286,19 @@ export default function ApplyModal({
                 <div className="flex justify-between">
                   <span className="text-[var(--text-secondary)]">Change type</span>
                   <span className="font-mono text-[12px] text-[var(--text-primary)]">
-                    {proposedChange?.type || 'ENV_DEFAULT'}
+                    {proposedState?.enabled && rolloutPercentage < 100
+                      ? `PARTIAL_ROLLOUT (${rolloutPercentage}%)`
+                      : proposedChange?.type || 'ENV_DEFAULT'}
                   </span>
                 </div>
+                {targetSegment && (
+                  <div className="flex justify-between">
+                    <span className="text-[var(--text-secondary)]">Target segment</span>
+                    <span className="font-mono text-[12px] text-[var(--text-primary)]">
+                      {targetSegment.name}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-[var(--text-secondary)]">Proposed state</span>
                   <span

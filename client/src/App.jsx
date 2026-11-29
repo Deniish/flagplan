@@ -514,14 +514,28 @@ export default function App() {
   const applyDisabledReason = useMemo(() => {
     if (overview?.demoMode) return 'Demo mode is read-only.'
     if (!proposedChange) return 'Select a feature and environment first.'
-    if (proposedChange.type !== 'ENV_DEFAULT' || proposedChange.segmentId != null) {
-      return 'Segment overrides are preview-only for now.'
+    if (proposedChange.type === 'SEGMENT_OVERRIDE' && proposedChange.segmentId == null) {
+      return 'Select a target segment.'
     }
-    if (proposedChange.rolloutPercentage !== 100) {
-      return 'Partial rollouts are preview-only for now.'
+    if (
+      proposedChange.enabled &&
+      (proposedChange.rolloutPercentage < 1 || proposedChange.rolloutPercentage > 100)
+    ) {
+      return 'Rollout percentage must be between 1% and 100%.'
     }
     return ''
   }, [proposedChange, overview?.demoMode])
+
+  const targetSegmentObj = useMemo(() => {
+    if (!activeSegmentOverride || !overview?.segments) return null
+    return overview.segments.find((s) => String(s.id) === String(activeSegmentOverride)) || null
+  }, [activeSegmentOverride, overview])
+
+  const liveSegmentOverride = useMemo(() => {
+    if (!currentEnv || !currentFeature || !targetSegmentObj) return null
+    const list = overview?.envSegmentOverrides?.[currentEnv.api_key]?.[currentFeature.id] || []
+    return list.find((o) => Number(o.segment?.id) === Number(targetSegmentObj.id)) || null
+  }, [overview, currentEnv, currentFeature, targetSegmentObj])
 
   const handleEnvironmentChange = (newEnvKey) => {
     selectedEnvKeyRef.current = newEnvKey
@@ -911,7 +925,7 @@ export default function App() {
     setRolloutPercentage(pct)
     addToast({
       title: `Previewing ${pct}% rollout`,
-      description: pct === 100 ? 'Full rollout unlocked for Apply.' : 'Partial rollout is preview-only.',
+      description: 'Ready to review and approve in Flagsmith.',
       type: 'info',
     })
   }
@@ -921,10 +935,24 @@ export default function App() {
       <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] p-3">
         <div className="text-[11px] font-medium text-[var(--text-tertiary)]">Before (live)</div>
         <div className="mt-1 text-[14px] font-semibold text-[var(--text-primary)]">
-          {currentFeatureState?.enabled ? 'Enabled' : 'Disabled'}
+          {targetSegmentObj
+            ? liveSegmentOverride
+              ? liveSegmentOverride.enabled
+                ? 'Enabled'
+                : 'Disabled'
+              : currentFeatureState?.enabled
+                ? 'Enabled'
+                : 'Disabled'
+            : currentFeatureState?.enabled
+              ? 'Enabled'
+              : 'Disabled'}
         </div>
         <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-          {currentEnv?.name} default
+          {targetSegmentObj
+            ? liveSegmentOverride
+              ? `${targetSegmentObj.name} override`
+              : `Inherits ${currentEnv?.name} default`
+            : `${currentEnv?.name} default`}
         </div>
       </div>
       <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-selected)] p-3">
@@ -937,9 +965,11 @@ export default function App() {
           {proposedEnabled ? `Enabled (${rolloutPercentage}%)` : 'Disabled'}
         </div>
         <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-          {simResults?.summary
-            ? `Turns on ${simResults.summary.turnedOnCount}, off ${simResults.summary.turnedOffCount}`
-            : 'Simulated diff'}
+          {targetSegmentObj
+            ? `Segment: ${targetSegmentObj.name}`
+            : simResults?.summary
+              ? `Turns on ${simResults.summary.turnedOnCount}, off ${simResults.summary.turnedOffCount}`
+              : 'Simulated diff'}
         </div>
       </div>
     </div>
@@ -1641,6 +1671,7 @@ export default function App() {
           onClose={() => setIsApplyModalOpen(false)}
           feature={currentFeature}
           env={currentEnv}
+          targetSegment={targetSegmentObj}
           proposedChange={proposedChange}
           applyDisabledReason={applyDisabledReason}
           proposal={activeProposal}

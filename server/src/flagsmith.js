@@ -40,9 +40,10 @@ export const get = (path) => call('GET', path)
 export const post = (path, body) => call('POST', path, body)
 export const patch = (path, body) => call('PATCH', path, body)
 export const put = (path, body) => call('PUT', path, body)
+export const del = (path) => call('DELETE', path)
 
 // List endpoints may be paginated ({results}) or plain arrays depending on version.
-export const items = (data) => (Array.isArray(data) ? data : data.results ?? [])
+export const items = (data) => (Array.isArray(data) ? data : data?.results ?? [])
 
 export async function getProject() {
   const projects = items(await get('/projects/'))
@@ -173,6 +174,8 @@ function parseEnvironmentDocument(doc, segmentsById) {
         overridesByFeature[featureId] = []
       }
       overridesByFeature[featureId].push({
+        id: sfs.django_id ?? sfs.id ?? null,
+        featureSegmentId: sfs.feature_segment?.id ?? null,
         segment: normalizedSeg,
         enabled: Boolean(sfs.enabled),
         value: sfs.feature_state_value ?? null,
@@ -257,7 +260,7 @@ export async function getFullProjectData(forceRefresh = false) {
   const environments = items(envData)
   const features = items(featureData)
   const segments = items(segmentData)
-  const segmentsById = new Map(segments.map((s) => [s.id, s]))
+  const segmentsById = new Map(segments.map((s) => [Number(s.id), s]))
 
   // Fetch environment document (segments + overrides) alongside authoritative management /featurestates/
   const envEntries = await Promise.all(
@@ -279,7 +282,8 @@ export async function getFullProjectData(forceRefresh = false) {
 
         // /featurestates/ reflects Feature Versioning v2 publishes immediately without Edge CDN lag
         if (liveStatesResult.status === 'fulfilled') {
-          const mgmtDefaults = items(liveStatesResult.value).filter((fs) => !fs.feature_segment)
+          const allLiveStates = items(liveStatesResult.value)
+          const mgmtDefaults = allLiveStates.filter((fs) => !fs.feature_segment)
           if (mgmtDefaults.length > 0) {
             const byFeatureId = new Map(
               mgmtDefaults.map((fs) => [
@@ -302,6 +306,47 @@ export async function getFullProjectData(forceRefresh = false) {
               })
             } else {
               envStates = mgmtDefaults
+            }
+          }
+
+          const mgmtOverrides = allLiveStates.filter((fs) => Boolean(fs.feature_segment))
+          for (const fs of mgmtOverrides) {
+            const featId = typeof fs.feature === 'object' ? fs.feature.id : fs.feature
+            const segId =
+              typeof fs.feature_segment === 'object' ? fs.feature_segment.segment : null
+            const fsSegId =
+              typeof fs.feature_segment === 'object' ? fs.feature_segment.id : fs.feature_segment
+            if (!featId) continue
+            const existingList = overridesByFeature[featId] || []
+            const existing = existingList.find(
+              (o) =>
+                (segId != null && Number(o.segment?.id) === Number(segId)) ||
+                (fsSegId != null &&
+                  o.featureSegmentId != null &&
+                  Number(o.featureSegmentId) === Number(fsSegId)),
+            )
+            if (existing) {
+              existing.id = fs.id ?? existing.id
+              if (fsSegId != null) existing.featureSegmentId = fsSegId
+              existing.enabled = Boolean(fs.enabled)
+              existing.value = fs.feature_state_value ?? existing.value ?? null
+            } else if (segId != null && segmentsById.has(Number(segId))) {
+              if (!overridesByFeature[featId]) overridesByFeature[featId] = []
+              const rawSeg = segmentsById.get(Number(segId))
+              overridesByFeature[featId].push({
+                id: fs.id ?? null,
+                featureSegmentId: fsSegId ?? null,
+                segment: {
+                  id: rawSeg.id,
+                  name: rawSeg.name,
+                  description: rawSeg.description || '',
+                  rules: rawSeg.rules || [],
+                },
+                enabled: Boolean(fs.enabled),
+                value: fs.feature_state_value ?? null,
+                priority:
+                  typeof fs.feature_segment === 'object' ? (fs.feature_segment.priority ?? 0) : 0,
+              })
             }
           }
         } else if (docResult.status !== 'fulfilled') {
@@ -337,6 +382,171 @@ export async function getFullProjectData(forceRefresh = false) {
   return snapshot
 }
 
+function toV2ValuePayload(value) {
+  if (value === undefined || value === null) {
+    return { type: 'unicode', string_value: null }
+  }
+  if (typeof value === 'boolean') {
+    return { type: 'bool', boolean_value: value }
+  }
+  if (typeof value === 'number' && Number.isInteger(value)) {
+    return { type: 'int', integer_value: value }
+  }
+  return {
+    type: 'unicode',
+    string_value: typeof value === 'object' ? JSON.stringify(value) : String(value),
+  }
+}
+
+export function buildRolloutSegmentName(featureName, targetSegmentName = null) {
+  const safe = (str) =>
+    String(str || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+  const feat = safe(featureName) || 'feature'
+  const seg = targetSegmentName ? safe(targetSegmentName) : 'all'
+  return `flagplan_${feat}_${seg}_pct`.slice(0, 100)
+}
+
+function cloneConditionClean(cond) {
+  const prop = cond?.property ?? cond?.property_ ?? null
+  return {
+    operator: cond.operator,
+    property: prop,
+    value: cond?.value != null ? String(cond.value) : null,
+  }
+}
+
+/**
+ * Builds valid Flagsmith SegmentSerializer rules combining any target segment
+ * rules with a deterministic PERCENTAGE_SPLIT condition.
+ */
+export function buildRolloutSegmentRules({ targetSegment = null, rolloutPercentage }) {
+  const pctCondition = {
+    operator: 'PERCENTAGE_SPLIT',
+    property: null,
+    value: String(rolloutPercentage),
+  }
+
+  const subRules = []
+  const srcRules = Array.isArray(targetSegment?.rules) ? targetSegment.rules : []
+  for (const topGroup of srcRules) {
+    if (Array.isArray(topGroup?.conditions) && topGroup.conditions.length > 0) {
+      subRules.push({
+        type: topGroup.type || 'ALL',
+        conditions: topGroup.conditions.map(cloneConditionClean),
+      })
+    }
+    for (const nested of topGroup?.rules || []) {
+      if (Array.isArray(nested?.conditions) && nested.conditions.length > 0) {
+        subRules.push({
+          type: nested.type || 'ALL',
+          conditions: nested.conditions.map(cloneConditionClean),
+        })
+      }
+    }
+  }
+
+  if (subRules.length === 1 && subRules[0].type === 'ALL') {
+    subRules[0] = {
+      type: 'ALL',
+      conditions: [...subRules[0].conditions, pctCondition],
+    }
+  } else {
+    subRules.push({
+      type: 'ALL',
+      conditions: [pctCondition],
+    })
+  }
+
+  return [
+    {
+      type: 'ALL',
+      conditions: [],
+      rules: subRules.map((sr) => ({
+        type: sr.type,
+        conditions: sr.conditions,
+        rules: [],
+      })),
+    },
+  ]
+}
+
+export async function ensureRolloutSegment({
+  projectId,
+  feature,
+  targetSegment = null,
+  rolloutPercentage,
+}) {
+  const name = buildRolloutSegmentName(feature.name, targetSegment?.name || null)
+  const description = targetSegment
+    ? `FlagPlan ${rolloutPercentage}% staged rollout of ${feature.name} for ${targetSegment.name}`
+    : `FlagPlan ${rolloutPercentage}% staged rollout of ${feature.name} (all users)`
+  const rules = buildRolloutSegmentRules({ targetSegment, rolloutPercentage })
+
+  const existingSegments = items(await get(`/projects/${projectId}/segments/`))
+  const existing = existingSegments.find((s) => s.name === name) || null
+
+  if (existing) {
+    const updated = await patch(`/projects/${projectId}/segments/${existing.id}/`, {
+      name,
+      description,
+      rules,
+    })
+    invalidateProjectCache()
+    return { segment: updated, created: false, previousSegment: existing }
+  }
+
+  const created = await post(`/projects/${projectId}/segments/`, {
+    name,
+    description,
+    project: projectId,
+    rules,
+  })
+  invalidateProjectCache()
+  return { segment: created, created: true, previousSegment: null }
+}
+
+export async function restoreSegment({ projectId, segmentId, name, description = '', rules }) {
+  const updated = await patch(`/projects/${projectId}/segments/${segmentId}/`, {
+    name,
+    description,
+    rules,
+  })
+  invalidateProjectCache()
+  return updated
+}
+
+export async function deleteSegment({ projectId, segmentId }) {
+  await del(`/projects/${projectId}/segments/${segmentId}/`)
+  invalidateProjectCache()
+}
+
+function matchVersionSegmentFeatureState(fsList, segmentId, fsSegLookup = new Map()) {
+  const wanted = Number(segmentId)
+  return fsList.find((s) => {
+    if (!s.feature_segment) return false
+    if (typeof s.feature_segment === 'object') {
+      return Number(s.feature_segment.segment ?? s.feature_segment.segment_id) === wanted
+    }
+    return Number(fsSegLookup.get(Number(s.feature_segment))) === wanted
+  })
+}
+
+async function resolveFeatureSegmentsMap({ envId, featureId }) {
+  const fsSegLookup = new Map()
+  try {
+    const res = await get(`/features/feature-segments/?environment=${envId}&feature=${featureId}`)
+    for (const fsSeg of items(res)) {
+      fsSegLookup.set(Number(fsSeg.id), fsSeg)
+    }
+  } catch {
+    // optional lookup when mocks inline feature_segment objects
+  }
+  return fsSegLookup
+}
+
 /**
  * Updates an environment default feature state in a given environment.
  * Supports both legacy environments and environments with Feature Versioning v2 enabled.
@@ -347,12 +557,10 @@ export async function updateFeatureState({ env, featureId, featureStateId, enabl
   const isV2 = Boolean(env?.use_v2_feature_versioning)
 
   if (isV2 && envId && featureId) {
-    // 1. Create a draft version
     const draft = await post(`/environments/${envId}/features/${featureId}/versions/`, {
       description: 'Applied via FlagPlan Safe Mode',
     })
 
-    // 2. Fetch the draft feature states and pick the environment default (feature_segment === null)
     const fsList = items(
       await get(`/environments/${envId}/features/${featureId}/versions/${draft.uuid}/featurestates/`),
     )
@@ -361,7 +569,6 @@ export async function updateFeatureState({ env, featureId, featureStateId, enabl
       throw new Error('No feature state found inside draft version')
     }
 
-    // 3. Update the state in the draft
     const patchPayload = {}
     if (enabled !== undefined) patchPayload.enabled = enabled
     if (value !== undefined) {
@@ -374,7 +581,6 @@ export async function updateFeatureState({ env, featureId, featureStateId, enabl
       patchPayload,
     )
 
-    // 4. Publish the draft live
     const published = await post(
       `/environments/${envId}/features/${featureId}/versions/${draft.uuid}/publish/`,
       {},
@@ -399,4 +605,200 @@ export async function updateFeatureState({ env, featureId, featureStateId, enabl
   const result = await patch(`/environments/${envApiKey}/featurestates/${featureStateId}/`, payload)
   invalidateProjectCache()
   return result
+}
+
+/**
+ * Creates or updates a segment override on a feature within an environment.
+ * Supports both Feature Versioning v2 environments and legacy non-v2 environments.
+ */
+export async function updateSegmentOverride({
+  env,
+  featureId,
+  segmentId,
+  enabled,
+  value = undefined,
+  priority = 0,
+}) {
+  const envId = env?.id
+  const envApiKey = env?.api_key || env
+  const isV2 = Boolean(env?.use_v2_feature_versioning)
+
+  if (isV2 && envId && featureId) {
+    const draft = await post(`/environments/${envId}/features/${featureId}/versions/`, {
+      description: 'Applied segment override via FlagPlan Safe Mode',
+    })
+
+    const fsList = items(
+      await get(`/environments/${envId}/features/${featureId}/versions/${draft.uuid}/featurestates/`),
+    )
+    const fsSegById = await resolveFeatureSegmentsMap({ envId, featureId })
+    const segIdByFsSegId = new Map(
+      Array.from(fsSegById.entries()).map(([id, obj]) => [id, obj.segment]),
+    )
+
+    const targetState = matchVersionSegmentFeatureState(fsList, segmentId, segIdByFsSegId)
+
+    if (targetState) {
+      const patchPayload = { enabled: Boolean(enabled) }
+      if (value !== undefined) {
+        patchPayload.feature_state_value =
+          value === null ? null : typeof value === 'object' ? JSON.stringify(value) : String(value)
+      }
+      await patch(
+        `/environments/${envId}/features/${featureId}/versions/${draft.uuid}/featurestates/${targetState.id}/`,
+        patchPayload,
+      )
+    } else {
+      await post(
+        `/environments/${envId}/features/${featureId}/versions/${draft.uuid}/featurestates/`,
+        {
+          feature_segment: {
+            segment: Number(segmentId),
+            ...(priority != null ? { priority: Number(priority) } : {}),
+          },
+          enabled: Boolean(enabled),
+          feature_state_value: toV2ValuePayload(value),
+        },
+      )
+    }
+
+    const published = await post(
+      `/environments/${envId}/features/${featureId}/versions/${draft.uuid}/publish/`,
+      {},
+    )
+
+    invalidateProjectCache()
+    return {
+      version: draft.uuid,
+      published: true,
+      live_from: published.live_from,
+      appliedSegmentId: Number(segmentId),
+    }
+  }
+
+  // Non-v2 environment override flow
+  const fsSegMap = await resolveFeatureSegmentsMap({ envId, featureId })
+  let featureSegment =
+    Array.from(fsSegMap.values()).find((s) => Number(s.segment) === Number(segmentId)) || null
+
+  const envStates = items(await get(`/environments/${envApiKey}/featurestates/`))
+  const existingFs = envStates.find((fs) => {
+    const fId = typeof fs.feature === 'object' ? fs.feature.id : fs.feature
+    if (Number(fId) !== Number(featureId) || !fs.feature_segment) return false
+    if (typeof fs.feature_segment === 'object') {
+      return Number(fs.feature_segment.segment ?? fs.feature_segment.segment_id) === Number(segmentId)
+    }
+    return featureSegment && Number(fs.feature_segment) === Number(featureSegment.id)
+  })
+
+  if (existingFs) {
+    const patchPayload = { enabled: Boolean(enabled) }
+    if (value !== undefined) {
+      patchPayload.feature_state_value =
+        value === null ? null : typeof value === 'object' ? JSON.stringify(value) : String(value)
+    }
+    const result = await patch(`/environments/${envApiKey}/featurestates/${existingFs.id}/`, patchPayload)
+    invalidateProjectCache()
+    return {
+      ...result,
+      appliedSegmentId: Number(segmentId),
+      featureSegmentId: featureSegment?.id ?? existingFs.feature_segment?.id ?? existingFs.feature_segment ?? null,
+    }
+  }
+
+  if (!featureSegment) {
+    featureSegment = await post('/features/feature-segments/', {
+      feature: Number(featureId),
+      segment: Number(segmentId),
+      environment: envId,
+    })
+  }
+
+  const createdFs = await post('/features/featurestates/', {
+    enabled: Boolean(enabled),
+    feature: Number(featureId),
+    environment: envId,
+    feature_segment: featureSegment.id,
+    ...(value !== undefined ? { feature_state_value: toV2ValuePayload(value) } : {}),
+  })
+
+  invalidateProjectCache()
+  return {
+    ...createdFs,
+    appliedSegmentId: Number(segmentId),
+    featureSegmentId: featureSegment.id,
+  }
+}
+
+/**
+ * Deletes an existing segment override for (env, feature, segmentId).
+ * Used when reverting an override that did not exist prior to approval.
+ */
+export async function deleteSegmentOverride({ env, featureId, segmentId }) {
+  const envId = env?.id
+  const envApiKey = env?.api_key || env
+  const isV2 = Boolean(env?.use_v2_feature_versioning)
+
+  if (isV2 && envId && featureId) {
+    const draft = await post(`/environments/${envId}/features/${featureId}/versions/`, {
+      description: 'Reverted segment override via FlagPlan Safe Mode',
+    })
+
+    const fsList = items(
+      await get(`/environments/${envId}/features/${featureId}/versions/${draft.uuid}/featurestates/`),
+    )
+    const fsSegById = await resolveFeatureSegmentsMap({ envId, featureId })
+    const segIdByFsSegId = new Map(
+      Array.from(fsSegById.entries()).map(([id, obj]) => [id, obj.segment]),
+    )
+    const targetState = matchVersionSegmentFeatureState(fsList, segmentId, segIdByFsSegId)
+
+    if (!targetState) {
+      invalidateProjectCache()
+      return { deleted: false, segmentId: Number(segmentId) }
+    }
+
+    await del(
+      `/environments/${envId}/features/${featureId}/versions/${draft.uuid}/featurestates/${targetState.id}/`,
+    )
+
+    const published = await post(
+      `/environments/${envId}/features/${featureId}/versions/${draft.uuid}/publish/`,
+      {},
+    )
+    invalidateProjectCache()
+    return {
+      deleted: true,
+      version: draft.uuid,
+      published: true,
+      live_from: published.live_from,
+      segmentId: Number(segmentId),
+    }
+  }
+
+  const fsSegMap = await resolveFeatureSegmentsMap({ envId, featureId })
+  const featureSegment = Array.from(fsSegMap.values()).find(
+    (s) => Number(s.segment) === Number(segmentId),
+  )
+
+  if (!featureSegment) {
+    // Check live featurestates as fallback in case feature_segment id is embedded
+    const envStates = items(await get(`/environments/${envApiKey}/featurestates/`))
+    const match = envStates.find(
+      (fs) =>
+        (typeof fs.feature === 'object' ? fs.feature.id : fs.feature) === Number(featureId) &&
+        typeof fs.feature_segment === 'object' &&
+        Number(fs.feature_segment?.segment) === Number(segmentId),
+    )
+    if (match?.feature_segment?.id) {
+      await del(`/features/feature-segments/${match.feature_segment.id}/`)
+      invalidateProjectCache()
+      return { deleted: true, segmentId: Number(segmentId) }
+    }
+    return { deleted: false, segmentId: Number(segmentId) }
+  }
+
+  await del(`/features/feature-segments/${featureSegment.id}/`)
+  invalidateProjectCache()
+  return { deleted: true, segmentId: Number(segmentId) }
 }
