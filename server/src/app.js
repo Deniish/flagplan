@@ -76,8 +76,8 @@ function buildVaultCookie(value, maxAgeSeconds = VAULT_TTL_SECONDS, secure = fal
   return `${VAULT_COOKIE_NAME}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
 }
 
-const __dirname = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd()
-const DEFAULT_CLIENT_DIST = path.resolve(__dirname, '../../client/dist')
+const APP_DIR = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd()
+const DEFAULT_CLIENT_DIST = path.resolve(APP_DIR, '../../client/dist')
 
 function validateZod(schema, source = 'body', { exposeMessage = false } = {}) {
   return (req, res, next) => {
