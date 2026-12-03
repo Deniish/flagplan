@@ -45,6 +45,40 @@ export const del = (path) => call('DELETE', path)
 // List endpoints may be paginated ({results}) or plain arrays depending on version.
 export const items = (data) => (Array.isArray(data) ? data : data?.results ?? [])
 
+async function getAllPages(initialPath) {
+  const baseUrl = getBaseUrl()
+  const baseOrigin = new URL(baseUrl).origin
+  const sep = initialPath.includes('?') ? '&' : '?'
+  const firstPath = initialPath.includes('page_size=')
+    ? initialPath
+    : `${initialPath}${sep}page_size=500`
+  const firstData = await get(firstPath)
+  if (Array.isArray(firstData)) return firstData
+
+  const collected = [...(firstData?.results ?? [])]
+  let nextUrl = firstData?.next || null
+  let pages = 0
+
+  while (nextUrl && pages < 25) {
+    pages++
+    let targetPath = nextUrl
+    if (nextUrl.startsWith('http://') || nextUrl.startsWith('https://')) {
+      const parsed = new URL(nextUrl)
+      if (parsed.origin !== baseOrigin) break
+      if (nextUrl.startsWith(baseUrl)) {
+        targetPath = nextUrl.slice(baseUrl.length)
+      } else {
+        targetPath = `${parsed.pathname}${parsed.search}`
+      }
+    }
+    const pageData = await get(targetPath)
+    collected.push(...items(pageData))
+    nextUrl = Array.isArray(pageData) ? null : pageData?.next || null
+  }
+
+  return collected
+}
+
 export async function getProject() {
   const projects = items(await get('/projects/'))
   const wanted = getWantedProjectName()
@@ -250,25 +284,24 @@ export async function getFullProjectData(forceRefresh = false) {
   }
 
   const project = await getProject()
-  const [envData, featureData, segmentData, owner] = await Promise.all([
-    get(`/environments/?project=${project.id}`),
-    get(`/projects/${project.id}/features/`),
-    get(`/projects/${project.id}/segments/`),
+  const [environments, features, segments, owner] = await Promise.all([
+    getAllPages(`/environments/?project=${project.id}`),
+    getAllPages(`/projects/${project.id}/features/`),
+    getAllPages(`/projects/${project.id}/segments/`),
     getProjectOwnerInfo(project),
   ])
 
-  const environments = items(envData)
-  const features = items(featureData)
-  const segments = items(segmentData)
   const segmentsById = new Map(segments.map((s) => [Number(s.id), s]))
 
-  // Fetch environment document (segments + overrides) alongside authoritative management /featurestates/
+  // Fetch environment document alongside Postgres /features/featurestates/ so live segment overrides
+  // (including freshly published Partial Percentage Rollouts) appear immediately without Edge CDN lag.
   const envEntries = await Promise.all(
     environments.map(async (env) => {
       try {
-        const [docResult, liveStatesResult] = await Promise.allSettled([
+        const [docResult, liveStatesResult, liveAllStatesResult] = await Promise.allSettled([
           get(`/environments/${env.api_key}/document/`),
           get(`/environments/${env.api_key}/featurestates/`),
+          env.id ? getAllPages(`/features/featurestates/?environment=${env.id}`) : Promise.reject(new Error('No env id')),
         ])
 
         let envStates = []
@@ -280,133 +313,154 @@ export async function getFullProjectData(forceRefresh = false) {
           overridesByFeature = parsed.overridesByFeature
         }
 
-        // /featurestates/ reflects Feature Versioning v2 publishes immediately without Edge CDN lag
-        if (liveStatesResult.status === 'fulfilled') {
-          const allLiveStates = items(liveStatesResult.value)
-          const mgmtDefaults = allLiveStates.filter((fs) => !fs.feature_segment)
-          if (mgmtDefaults.length > 0) {
-            const byFeatureId = new Map(
-              mgmtDefaults.map((fs) => [
-                typeof fs.feature === 'object' ? fs.feature.id : fs.feature,
-                fs,
-              ]),
-            )
+        const allLiveDefaults =
+          liveStatesResult.status === 'fulfilled' ? items(liveStatesResult.value) : []
+        const allPostgresStates =
+          liveAllStatesResult.status === 'fulfilled' ? liveAllStatesResult.value : []
 
-            if (envStates.length > 0) {
-              envStates = envStates.map((st) => {
-                const fresh = byFeatureId.get(st.feature)
-                return fresh
-                  ? {
-                      ...st,
-                      id: fresh.id ?? st.id,
-                      enabled: Boolean(fresh.enabled),
-                      feature_state_value: fresh.feature_state_value ?? null,
-                    }
-                  : st
-              })
-            } else {
-              envStates = mgmtDefaults
+        const mgmtDefaults =
+          allLiveDefaults.filter((fs) => !fs.feature_segment).length > 0
+            ? allLiveDefaults.filter((fs) => !fs.feature_segment)
+            : allPostgresStates.filter((fs) => !fs.feature_segment)
+
+        if (mgmtDefaults.length > 0) {
+          const byFeatureId = new Map(
+            mgmtDefaults.map((fs) => [
+              typeof fs.feature === 'object' ? fs.feature.id : fs.feature,
+              fs,
+            ]),
+          )
+
+          if (envStates.length > 0) {
+            envStates = envStates.map((st) => {
+              const fresh = byFeatureId.get(st.feature)
+              return fresh
+                ? {
+                    ...st,
+                    id: fresh.id ?? st.id,
+                    enabled: Boolean(fresh.enabled),
+                    feature_state_value: fresh.feature_state_value ?? null,
+                  }
+                : st
+            })
+          } else {
+            envStates = mgmtDefaults
+          }
+        } else if (docResult.status !== 'fulfilled' && liveStatesResult.status !== 'fulfilled') {
+          throw liveStatesResult.reason || docResult.reason
+        }
+
+        // Real Flagsmith returns segment overrides from /features/featurestates/?environment={envId}
+        // (whereas /environments/{key}/featurestates/ filters feature_segment=None).
+        const hasAuthoritativeOverridesFeed = liveAllStatesResult.status === 'fulfilled'
+        const mgmtOverrides = hasAuthoritativeOverridesFeed
+          ? allPostgresStates.filter((fs) => Boolean(fs.feature_segment))
+          : allLiveDefaults.filter((fs) => Boolean(fs.feature_segment))
+
+        const fsSegLookupByFeature = new Map()
+        for (const fs of mgmtOverrides) {
+          const featId = typeof fs.feature === 'object' ? fs.feature.id : fs.feature
+          const fsSegId =
+            typeof fs.feature_segment === 'object' ? fs.feature_segment.id : fs.feature_segment
+          let segId =
+            typeof fs.feature_segment === 'object'
+              ? (fs.feature_segment.segment ?? fs.feature_segment.segment_id ?? null)
+              : null
+          let priority =
+            typeof fs.feature_segment === 'object' ? (fs.feature_segment.priority ?? null) : null
+
+          if (!featId) continue
+          const existingList = overridesByFeature[featId] || []
+          let existing = existingList.find(
+            (o) =>
+              (segId != null && Number(o.segment?.id) === Number(segId)) ||
+              (fsSegId != null &&
+                o.featureSegmentId != null &&
+                Number(o.featureSegmentId) === Number(fsSegId)),
+          )
+
+          if (!existing && segId == null && fsSegId != null && env.id) {
+            if (!fsSegLookupByFeature.has(featId)) {
+              fsSegLookupByFeature.set(
+                featId,
+                await resolveFeatureSegmentsMap({ envId: env.id, featureId: featId }),
+              )
+            }
+            const resolvedFsSeg = fsSegLookupByFeature.get(featId)?.get(Number(fsSegId))
+            if (resolvedFsSeg) {
+              segId = resolvedFsSeg.segment
+              if (priority == null) priority = resolvedFsSeg.priority ?? 0
+              existing = existingList.find((o) => Number(o.segment?.id) === Number(segId))
             }
           }
 
-          const fsSegLookupByFeature = new Map()
-          const mgmtOverrides = allLiveStates.filter((fs) => Boolean(fs.feature_segment))
+          if (segId != null && !segmentsById.has(Number(segId))) {
+            try {
+              const fetchedSeg = await get(`/projects/${project.id}/segments/${Number(segId)}/`)
+              if (fetchedSeg?.id) {
+                segmentsById.set(Number(fetchedSeg.id), fetchedSeg)
+                segments.push(fetchedSeg)
+              }
+            } catch {
+              // skip unreachable segment detail
+            }
+          }
+
+          if (existing) {
+            existing.id = fs.id ?? existing.id
+            if (fsSegId != null) existing.featureSegmentId = fsSegId
+            if (priority != null) existing.priority = priority
+            existing.enabled = Boolean(fs.enabled)
+            existing.value = fs.feature_state_value ?? existing.value ?? null
+          } else if (segId != null && segmentsById.has(Number(segId))) {
+            if (!overridesByFeature[featId]) overridesByFeature[featId] = []
+            const rawSeg = segmentsById.get(Number(segId))
+            overridesByFeature[featId].push({
+              id: fs.id ?? null,
+              featureSegmentId: fsSegId ?? null,
+              segment: {
+                id: rawSeg.id,
+                name: rawSeg.name,
+                description: rawSeg.description || '',
+                rules: rawSeg.rules || [],
+              },
+              enabled: Boolean(fs.enabled),
+              value: fs.feature_state_value ?? null,
+              priority: priority ?? 0,
+            })
+          }
+        }
+
+        // Remove stale Edge CDN overrides only when authoritative Postgres /features/featurestates/ succeeded.
+        if (hasAuthoritativeOverridesFeed) {
+          const liveOverrideSegIdsByFeat = new Map()
           for (const fs of mgmtOverrides) {
-            const featId = typeof fs.feature === 'object' ? fs.feature.id : fs.feature
-            const fsSegId =
+            const fId = Number(typeof fs.feature === 'object' ? fs.feature.id : fs.feature)
+            const fSegId =
               typeof fs.feature_segment === 'object' ? fs.feature_segment.id : fs.feature_segment
-            let segId =
+            let sId =
               typeof fs.feature_segment === 'object'
                 ? (fs.feature_segment.segment ?? fs.feature_segment.segment_id ?? null)
                 : null
-            let priority =
-              typeof fs.feature_segment === 'object' ? (fs.feature_segment.priority ?? null) : null
-
-            if (!featId) continue
-            const existingList = overridesByFeature[featId] || []
-            let existing = existingList.find(
-              (o) =>
-                (segId != null && Number(o.segment?.id) === Number(segId)) ||
-                (fsSegId != null &&
-                  o.featureSegmentId != null &&
-                  Number(o.featureSegmentId) === Number(fsSegId)),
-            )
-
-            // When /environments/{key}/document/ Edge CDN hasn't propagated a new override yet
-            // and /featurestates/ returns bare feature_segment ID, resolve segment ID authoritatively.
-            if (!existing && segId == null && fsSegId != null && env.id) {
-              if (!fsSegLookupByFeature.has(featId)) {
-                fsSegLookupByFeature.set(
-                  featId,
-                  await resolveFeatureSegmentsMap({ envId: env.id, featureId: featId }),
-                )
-              }
-              const resolvedFsSeg = fsSegLookupByFeature.get(featId)?.get(Number(fsSegId))
-              if (resolvedFsSeg) {
-                segId = resolvedFsSeg.segment
-                if (priority == null) priority = resolvedFsSeg.priority ?? 0
-                existing = existingList.find((o) => Number(o.segment?.id) === Number(segId))
-              }
+            if (sId == null && fSegId != null) {
+              sId = fsSegLookupByFeature.get(fId)?.get(Number(fSegId))?.segment ?? null
             }
-
-            if (existing) {
-              existing.id = fs.id ?? existing.id
-              if (fsSegId != null) existing.featureSegmentId = fsSegId
-              if (priority != null) existing.priority = priority
-              existing.enabled = Boolean(fs.enabled)
-              existing.value = fs.feature_state_value ?? existing.value ?? null
-            } else if (segId != null && segmentsById.has(Number(segId))) {
-              if (!overridesByFeature[featId]) overridesByFeature[featId] = []
-              const rawSeg = segmentsById.get(Number(segId))
-              overridesByFeature[featId].push({
-                id: fs.id ?? null,
-                featureSegmentId: fsSegId ?? null,
-                segment: {
-                  id: rawSeg.id,
-                  name: rawSeg.name,
-                  description: rawSeg.description || '',
-                  rules: rawSeg.rules || [],
-                },
-                enabled: Boolean(fs.enabled),
-                value: fs.feature_state_value ?? null,
-                priority: priority ?? 0,
-              })
+            if (!liveOverrideSegIdsByFeat.has(fId)) {
+              liveOverrideSegIdsByFeat.set(fId, { segIds: new Set(), fsSegIds: new Set() })
             }
+            if (sId != null) liveOverrideSegIdsByFeat.get(fId).segIds.add(Number(sId))
+            if (fSegId != null) liveOverrideSegIdsByFeat.get(fId).fsSegIds.add(Number(fSegId))
           }
-
-          // Remove stale Edge CDN overrides already deleted from live Postgres /featurestates/
-          if (!liveStatesResult.value?.next && allLiveStates.length > 0) {
-            const liveOverrideSegIdsByFeat = new Map()
-            for (const fs of mgmtOverrides) {
-              const fId = Number(typeof fs.feature === 'object' ? fs.feature.id : fs.feature)
-              const fSegId =
-                typeof fs.feature_segment === 'object' ? fs.feature_segment.id : fs.feature_segment
-              let sId =
-                typeof fs.feature_segment === 'object'
-                  ? (fs.feature_segment.segment ?? fs.feature_segment.segment_id ?? null)
-                  : null
-              if (sId == null && fSegId != null) {
-                sId = fsSegLookupByFeature.get(fId)?.get(Number(fSegId))?.segment ?? null
-              }
-              if (!liveOverrideSegIdsByFeat.has(fId)) {
-                liveOverrideSegIdsByFeat.set(fId, { segIds: new Set(), fsSegIds: new Set() })
-              }
-              if (sId != null) liveOverrideSegIdsByFeat.get(fId).segIds.add(Number(sId))
-              if (fSegId != null) liveOverrideSegIdsByFeat.get(fId).fsSegIds.add(Number(fSegId))
-            }
-            for (const [fIdKey, list] of Object.entries(overridesByFeature)) {
-              const liveSet = liveOverrideSegIdsByFeat.get(Number(fIdKey))
-              overridesByFeature[fIdKey] = list.filter((o) => {
-                if (!liveSet) return false
-                return (
-                  (o.segment?.id != null && liveSet.segIds.has(Number(o.segment.id))) ||
-                  (o.featureSegmentId != null && liveSet.fsSegIds.has(Number(o.featureSegmentId)))
-                )
-              })
-            }
+          for (const [fIdKey, list] of Object.entries(overridesByFeature)) {
+            const liveSet = liveOverrideSegIdsByFeat.get(Number(fIdKey))
+            overridesByFeature[fIdKey] = list.filter((o) => {
+              if (!liveSet) return false
+              return (
+                (o.segment?.id != null && liveSet.segIds.has(Number(o.segment.id))) ||
+                (o.featureSegmentId != null && liveSet.fsSegIds.has(Number(o.featureSegmentId)))
+              )
+            })
           }
-        } else if (docResult.status !== 'fulfilled') {
-          throw docResult.reason
         }
 
         return { apiKey: env.api_key, envStates, overridesByFeature }
@@ -541,15 +595,17 @@ export async function ensureRolloutSegment({
     : `FlagPlan ${rolloutPercentage}% staged rollout of ${feature.name} (all users)`
   const rules = buildRolloutSegmentRules({ targetSegment, rolloutPercentage })
 
-  const existingSegments = items(await get(`/projects/${projectId}/segments/`))
+  const existingSegments = await getAllPages(`/projects/${projectId}/segments/`)
   const existing = existingSegments.find((s) => s.name === name) || null
 
   if (existing) {
-    const updated = await patch(`/projects/${projectId}/segments/${existing.id}/`, {
+    const payload = {
       name,
       description,
+      project: projectId,
       rules,
-    })
+    }
+    const updated = await put(`/projects/${projectId}/segments/${existing.id}/`, payload)
     invalidateProjectCache()
     return { segment: updated, created: false, previousSegment: existing }
   }
@@ -565,9 +621,10 @@ export async function ensureRolloutSegment({
 }
 
 export async function restoreSegment({ projectId, segmentId, name, description = '', rules }) {
-  const updated = await patch(`/projects/${projectId}/segments/${segmentId}/`, {
+  const updated = await put(`/projects/${projectId}/segments/${segmentId}/`, {
     name,
     description,
+    project: projectId,
     rules,
   })
   invalidateProjectCache()
@@ -737,7 +794,20 @@ export async function updateSegmentOverride({
   let featureSegment =
     Array.from(fsSegMap.values()).find((s) => Number(s.segment) === Number(segmentId)) || null
 
-  const envStates = items(await get(`/environments/${envApiKey}/featurestates/`))
+  let envStates = []
+  let usedSimpleEndpoint = false
+  if (envId) {
+    try {
+      envStates = await getAllPages(`/features/featurestates/?environment=${envId}&feature=${featureId}`)
+      usedSimpleEndpoint = true
+    } catch {
+      // legacy test mock fallback
+    }
+  }
+  if (!usedSimpleEndpoint) {
+    envStates = items(await get(`/environments/${envApiKey}/featurestates/`))
+  }
+
   const existingFs = envStates.find((fs) => {
     const fId = typeof fs.feature === 'object' ? fs.feature.id : fs.feature
     if (Number(fId) !== Number(featureId) || !fs.feature_segment) return false
@@ -753,7 +823,11 @@ export async function updateSegmentOverride({
       patchPayload.feature_state_value =
         value === null ? null : typeof value === 'object' ? JSON.stringify(value) : String(value)
     }
-    const result = await patch(`/environments/${envApiKey}/featurestates/${existingFs.id}/`, patchPayload)
+    const result = usedSimpleEndpoint
+      ? await patch(`/features/featurestates/${existingFs.id}/`, patchPayload).catch(() =>
+          patch(`/environments/${envApiKey}/featurestates/${existingFs.id}/`, patchPayload),
+        )
+      : await patch(`/environments/${envApiKey}/featurestates/${existingFs.id}/`, patchPayload)
     invalidateProjectCache()
     return {
       ...result,
@@ -839,8 +913,13 @@ export async function deleteSegmentOverride({ env, featureId, segmentId }) {
 
   if (!featureSegment) {
     // Check live featurestates as fallback in case feature_segment id is embedded
-    const envStates = items(await get(`/environments/${envApiKey}/featurestates/`))
-    const match = envStates.find(
+    const envStates = envId
+      ? await getAllPages(`/features/featurestates/?environment=${envId}&feature=${featureId}`).catch(() =>
+          items(get(`/environments/${envApiKey}/featurestates/`)),
+        )
+      : items(await get(`/environments/${envApiKey}/featurestates/`))
+    const resolvedStates = await envStates
+    const match = resolvedStates.find(
       (fs) =>
         (typeof fs.feature === 'object' ? fs.feature.id : fs.feature) === Number(featureId) &&
         typeof fs.feature_segment === 'object' &&
