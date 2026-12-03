@@ -21,6 +21,8 @@ import {
   resolveConfigurationFromLive,
   getOverridesSignature,
   extractSegmentPercentage,
+  sanitizeRolloutInputDraft,
+  resolveRolloutInputCommit,
 } from '../../client/src/utils/flagStatus.js'
 
 describe('evaluator.js', () => {
@@ -338,5 +340,18 @@ describe('flagStatus.js ON / OFF / PARTIAL resolver', () => {
       activeSegmentId: '401',
       rolloutPercentage: 30,
     })
+  })
+
+  it('prevents entering 0 and reverts blank/unconfirmed edits back to previous percentage', () => {
+    assert.equal(sanitizeRolloutInputDraft('0'), '')
+    assert.equal(sanitizeRolloutInputDraft('00'), '')
+    assert.equal(sanitizeRolloutInputDraft('053'), '53')
+    assert.equal(sanitizeRolloutInputDraft('50'), '50')
+    assert.equal(sanitizeRolloutInputDraft('abc47%'), '47')
+
+    assert.deepEqual(resolveRolloutInputCommit('', 41), { nextPct: 41, nextText: '41' })
+    assert.deepEqual(resolveRolloutInputCommit('0', 41), { nextPct: 41, nextText: '41' })
+    assert.deepEqual(resolveRolloutInputCommit('53', 41), { nextPct: 53, nextText: '53' })
+    assert.deepEqual(resolveRolloutInputCommit('150', 41), { nextPct: 100, nextText: '100' })
   })
 })

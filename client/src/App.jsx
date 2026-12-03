@@ -37,6 +37,8 @@ import {
   resolveLiveFlagStatus,
   getOverridesSignature,
   getLiveStatusBadgeClass,
+  sanitizeRolloutInputDraft,
+  resolveRolloutInputCommit,
 } from './utils/flagStatus'
 import { parseAppRoute, buildDashboardPath } from './utils/routes'
 
@@ -203,6 +205,7 @@ export default function App() {
   const selectedEnvKeyRef = useRef('')
   const selectedFeatureIdRef = useRef('')
   const lastSimTriggerRef = useRef(null)
+  const rolloutEnterCommitRef = useRef(false)
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -1316,14 +1319,12 @@ export default function App() {
                       : 'text-[var(--sem-critical-text)]'
 
               const commitRolloutInput = () => {
-                const digits = rolloutInputText.replace(/[^0-9]/g, '')
-                if (digits !== '') {
-                  const clamped = Math.min(100, Math.max(1, Number(digits)))
-                  setRolloutPercentage(clamped)
-                  setRolloutInputText(String(clamped))
-                } else {
-                  setRolloutInputText(String(rolloutPercentage))
-                }
+                const { nextPct, nextText } = resolveRolloutInputCommit(
+                  rolloutInputText,
+                  rolloutPercentage,
+                )
+                setRolloutPercentage(nextPct)
+                setRolloutInputText(nextText)
                 setIsEditingRolloutInput(false)
               }
 
@@ -1337,7 +1338,7 @@ export default function App() {
                       Rollout exposure
                     </label>
                     <div
-                      className={`inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] px-2 py-0.5 transition-colors focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20 ${
+                      className={`inline-flex items-center bg-transparent ${
                         !proposedEnabled ? 'cursor-not-allowed opacity-60' : ''
                       }`}
                     >
@@ -1354,32 +1355,35 @@ export default function App() {
                             : String(displayPct)
                         }
                         onFocus={(e) => {
+                          rolloutEnterCommitRef.current = false
                           setRolloutInputText(String(displayPct))
                           setIsEditingRolloutInput(true)
                           e.target.select()
                         }}
                         onChange={(e) => {
-                          const digits = e.target.value.replace(/[^0-9]/g, '')
-                          setRolloutInputText(digits)
-                          if (digits !== '') {
-                            const parsed = Number(digits)
-                            if (Number.isFinite(parsed)) {
-                              setRolloutPercentage(Math.min(100, Math.max(1, parsed)))
-                            }
-                          }
+                          setRolloutInputText(sanitizeRolloutInputDraft(e.target.value))
                         }}
-                        onBlur={commitRolloutInput}
+                        onBlur={() => {
+                          if (rolloutEnterCommitRef.current) {
+                            rolloutEnterCommitRef.current = false
+                            return
+                          }
+                          setRolloutInputText(String(rolloutPercentage))
+                          setIsEditingRolloutInput(false)
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
+                            rolloutEnterCommitRef.current = true
                             commitRolloutInput()
                             e.currentTarget.blur()
                           } else if (e.key === 'Escape') {
+                            rolloutEnterCommitRef.current = false
                             setRolloutInputText(String(rolloutPercentage))
                             setIsEditingRolloutInput(false)
                             e.currentTarget.blur()
                           }
                         }}
-                        className={`w-8 bg-transparent text-right font-mono text-[13px] font-semibold tabular-nums outline-none disabled:cursor-not-allowed ${pctToneClass}`}
+                        className={`w-9 border-0 bg-transparent p-0 text-right font-mono text-[13px] font-semibold tabular-nums outline-none focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed ${pctToneClass}`}
                       />
                       <span
                         className={`ml-0.5 select-none font-mono text-[13px] font-semibold ${pctToneClass}`}
@@ -1418,6 +1422,7 @@ export default function App() {
                         const nextPct = Number(e.target.value)
                         setRolloutPercentage(nextPct)
                         setRolloutInputText(String(nextPct))
+                        setIsEditingRolloutInput(false)
                       }}
                       className="mac-slider mac-slider-overlay absolute inset-0 w-full disabled:cursor-not-allowed disabled:opacity-40"
                     />

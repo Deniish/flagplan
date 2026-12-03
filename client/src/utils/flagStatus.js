@@ -142,3 +142,26 @@ export function getLiveStatusBadgeClass(status) {
   }
   return 'bg-[var(--bg-panel-subtle)] text-[var(--text-secondary)]'
 }
+
+/**
+ * Strips non-digit characters and leading zeros while editing rollout percentage,
+ * preventing standalone "0" from being entered while still allowing 10, 20, ..., 100.
+ */
+export function sanitizeRolloutInputDraft(rawValue) {
+  return String(rawValue ?? '')
+    .replace(/[^0-9]/g, '')
+    .replace(/^0+/, '')
+}
+
+/**
+ * Resolves the committed rollout percentage on Enter; falls back to previousPct when blank.
+ */
+export function resolveRolloutInputCommit(draftText, previousPct = 100) {
+  const digits = sanitizeRolloutInputDraft(draftText)
+  if (!digits) {
+    const safePrev = Math.min(100, Math.max(1, Math.round(Number(previousPct) || 1)))
+    return { nextPct: safePrev, nextText: String(safePrev) }
+  }
+  const clamped = Math.min(100, Math.max(1, Math.round(Number(digits))))
+  return { nextPct: clamped, nextText: String(clamped) }
+}
