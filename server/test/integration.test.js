@@ -1105,13 +1105,18 @@ describe('FlagPlan API integration (offline mock Flagsmith)', () => {
       body: JSON.stringify({ username: 'MockProject', adminPin: 'pin-9999' }),
     })
     assert.equal(okLoginRes.status, 200)
+    const okLoginData = await okLoginRes.json()
+    assert.ok(okLoginData.userToken)
+    assert.equal(okLoginData.redirectTo, `/user=${okLoginData.userToken}/dashboard/plan`)
     const loginCookie = okLoginRes.headers.get('set-cookie') || ''
     assert.ok(loginCookie.includes('HttpOnly'))
 
     const sessionOkRes = await fetch(`${baseUrl}/api/auth/session`, {
       headers: { Cookie: loginCookie.split(';')[0] },
     })
-    assert.equal((await sessionOkRes.json()).authenticated, true)
+    const sessionOkData = await sessionOkRes.json()
+    assert.equal(sessionOkData.authenticated, true)
+    assert.equal(sessionOkData.userToken, okLoginData.userToken)
 
     const restoredOverviewRes = await fetch(`${baseUrl}/api/flagsmith/overview`, {
       headers: { Cookie: loginCookie.split(';')[0] },
@@ -1161,11 +1166,19 @@ describe('FlagPlan API integration (offline mock Flagsmith)', () => {
     const regData = await regRes.json()
     assert.equal(regData.projectCreated, true)
     assert.equal(regData.project.name, 'AutoCreatedProj')
+    assert.match(regData.userToken, /^[a-f0-9]{12}$/)
+    assert.equal(regData.redirectTo, `/user=${regData.userToken}/dashboard/plan`)
     assert.equal(JSON.stringify(regData).includes('test-token-1234'), false)
 
     const setCookies = regRes.headers.getSetCookie ? regRes.headers.getSetCookie() : []
     assert.ok(setCookies.some((c) => c.startsWith('flagplan_vault=') && c.includes('HttpOnly')))
     const cookieHeader = setCookies.map((c) => c.split(';')[0]).join('; ')
+
+    const sessionRegData = await (
+      await fetch(`${baseUrl}/api/auth/session`, { headers: { Cookie: cookieHeader } })
+    ).json()
+    assert.equal(sessionRegData.authenticated, true)
+    assert.equal(sessionRegData.userToken, regData.userToken)
 
     // Proxy uses decrypted AES-256-GCM vault cookie per request
     const ovRes = await fetch(`${baseUrl}/api/flagsmith/overview`, { headers: { Cookie: cookieHeader } })

@@ -9,6 +9,7 @@ const BASE_HEIGHT = (ROWS - 1) * 18 + 32
 
 const COLOR_ON = [48, 209, 88] // #30d158
 const COLOR_OFF = [255, 69, 58] // #ff453a
+const COLOR_VALUE_CHANGED = [255, 159, 10] // #ff9f0a
 const COLOR_ACCENT = [10, 132, 255] // #0a84ff
 const COLOR_NEUTRAL_LIGHT = [186, 190, 200]
 const COLOR_NEUTRAL_DARK = [72, 72, 74]
@@ -20,7 +21,7 @@ const SKELETON_DARK_B = [88, 88, 92]
 function getTargetRgb(dot, isDark) {
   if (dot.status === 'turned_on') return COLOR_ON
   if (dot.status === 'turned_off') return COLOR_OFF
-  if (dot.status === 'value_changed') return [255, 159, 10]
+  if (dot.status === 'value_changed') return COLOR_VALUE_CHANGED
   if (dot.current) return COLOR_ACCENT
   return isDark ? COLOR_NEUTRAL_DARK : COLOR_NEUTRAL_LIGHT
 }
@@ -337,6 +338,8 @@ export default function DotMatrix({
 
   const turnedOnCount = summary?.turnedOnCount ?? dots.filter((d) => d.status === 'turned_on').length
   const turnedOffCount = summary?.turnedOffCount ?? dots.filter((d) => d.status === 'turned_off').length
+  const valueChangedCount =
+    summary?.valueChangedCount ?? dots.filter((d) => d.status === 'value_changed').length
   const alreadyOnCount = dots.filter((d) => d.current && d.status === 'unchanged').length
   const unchangedCount = summary?.unchangedCount ?? dots.filter((d) => d.status === 'unchanged').length
 
@@ -346,7 +349,7 @@ export default function DotMatrix({
       aria-live="polite"
     >
       {/* Tabular Summary Strip */}
-      <div className="mb-4 grid shrink-0 grid-cols-2 gap-4 border-b border-[var(--border-hairline)] pb-3.5 sm:grid-cols-4">
+      <div className="mb-4 grid shrink-0 grid-cols-2 gap-4 border-b border-[var(--border-hairline)] pb-3.5 sm:grid-cols-3 lg:grid-cols-5">
         <div>
           <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
             <span className="h-2 w-2 rounded-full bg-[#30d158]" />
@@ -378,6 +381,23 @@ export default function DotMatrix({
           )}
           <div className="text-[11px] text-[var(--text-tertiary)]">
             {isLoading ? 'Simulating…' : `Turns off for ${turnedOffCount} users`}
+          </div>
+        </div>
+
+        <div>
+          <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
+            <span className="h-2 w-2 rounded-full bg-[#ff9f0a]" />
+            Value changed
+          </div>
+          {isLoading ? (
+            <Skeleton className="mt-1.5 h-8 w-20" />
+          ) : (
+            <div className="mt-0.5 text-[28px] font-semibold leading-tight tracking-tight tabular-nums text-[var(--sem-hold-text)]">
+              {valueChangedCount}
+            </div>
+          )}
+          <div className="text-[11px] text-[var(--text-tertiary)]">
+            {isLoading ? 'Simulating…' : 'Config payload updated'}
           </div>
         </div>
 
@@ -475,14 +495,18 @@ export default function DotMatrix({
                     ? 'text-[#30d158]'
                     : hoveredDot.status === 'turned_off'
                       ? 'text-[#ff453a]'
-                      : 'text-[#a1a1a6]'
+                      : hoveredDot.status === 'value_changed'
+                        ? 'text-[#ff9f0a]'
+                        : 'text-[#a1a1a6]'
                 }`}
               >
                 {hoveredDot.status === 'turned_on'
                   ? 'Turns on'
                   : hoveredDot.status === 'turned_off'
                     ? 'Turns off'
-                    : 'Unchanged'}
+                    : hoveredDot.status === 'value_changed'
+                      ? 'Value changed'
+                      : 'Unchanged'}
               </span>
             </div>
             <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-[#d1d1d6]">

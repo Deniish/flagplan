@@ -458,6 +458,27 @@ export function createApp({
     }
   }
 
+  function deriveUserRouteToken(req, { ignoreSessionEnded = false } = {}) {
+    if (!ignoreSessionEnded && isSessionEndedForRequest(req)) return null
+    if (req.vault?.userToken) return req.vault.userToken
+    const projectName = req.vault?.projectName || process.env.FLAGSMITH_PROJECT_NAME || ''
+    const apiUrl =
+      req.vault?.flagsmithApiUrl ||
+      process.env.FLAGSMITH_API_URL ||
+      'https://api.flagsmith.com/api/v1'
+    if (projectName) {
+      return crypto
+        .createHash('sha256')
+        .update(`flagplan-route-v1:${projectName.trim().toLowerCase()}:${apiUrl.trim().toLowerCase()}`)
+        .digest('hex')
+        .slice(0, 12)
+    }
+    if (process.env.FLAGSMITH_MANAGEMENT_TOKEN) {
+      return 'workspace'
+    }
+    return null
+  }
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, demoMode: getEffectiveDemoMode() })
   })
@@ -477,17 +498,20 @@ export function createApp({
     if (isSessionEndedForRequest(req)) {
       return res.json({
         ...baseMeta,
+        userToken: null,
         authenticated: false,
         explicitLogout: true,
         sessionEnded: true,
       })
     }
 
+    const userToken = deriveUserRouteToken(req)
     const cookies = parseCookies(req.headers.cookie)
     const token = cookies[SESSION_COOKIE_NAME]
     if (token && (activeSessions.has(token) || verifySessionToken(token))) {
       return res.json({
         ...baseMeta,
+        userToken,
         authenticated: true,
         explicitLogout: false,
         sessionEnded: false,
@@ -495,6 +519,7 @@ export function createApp({
     }
     return res.json({
       ...baseMeta,
+      userToken,
       authenticated: true,
       implicitSession: true,
       sessionEnded: false,
@@ -541,6 +566,7 @@ export function createApp({
           return { project, owner: full.owner || null, created, seeded }
         })
 
+        const userToken = crypto.randomBytes(6).toString('hex')
         const vaultToken = encryptVault({
           flagsmithToken,
           flagsmithApiUrl: cleanApiUrl,
@@ -548,6 +574,7 @@ export function createApp({
           geminiKey: cleanGemini,
           adminPinHash,
           demoMode: Boolean(demoMode),
+          userToken,
           host,
           port,
         })
@@ -566,13 +593,14 @@ export function createApp({
         return res.status(201).json({
           ok: true,
           authenticated: true,
+          userToken,
           projectCreated: outcome.created,
           seeded: outcome.seeded,
           project: { id: outcome.project?.id, name: outcome.project?.name || projectName },
           owner: outcome.owner,
           ttlHours: 24,
           vaultExpiresAt: Date.now() + VAULT_TTL_MS,
-          redirectTo: '/',
+          redirectTo: `/user=${userToken}/dashboard/plan`,
         })
       } catch (err) {
         console.error(`[${req.id}] Register failed:`, err.message)
@@ -637,14 +665,16 @@ export function createApp({
       if (activeSessions.size > 500) activeSessions.clear()
       activeSessions.add(sessionToken)
       isWorkspaceLoggedOut = false
+      const userToken = deriveUserRouteToken(req, { ignoreSessionEnded: true })
 
       res.setHeader('Set-Cookie', buildSessionCookie(sessionToken, VAULT_TTL_SECONDS, isHttpsRequest(req)))
       return res.json({
         ok: true,
         authenticated: true,
+        userToken,
         projectName,
         owner,
-        redirectTo: '/',
+        redirectTo: userToken ? `/user=${userToken}/dashboard/plan` : '/dashboard/plan',
       })
     } catch (err) {
       console.error(`[${req.id}] Login error:`, err)

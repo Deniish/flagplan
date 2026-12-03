@@ -273,28 +273,30 @@ export default function ApplyModal({
                     </span>
                   </div>
                 )}
-                <div className="flex justify-between">
-                  <span className="text-[var(--text-secondary)]">Flag</span>
-                  <span className="font-mono font-medium text-[var(--text-primary)]">
+                <div className="flex justify-between gap-3">
+                  <span className="shrink-0 text-[var(--text-secondary)]">Flag</span>
+                  <span className="min-w-0 text-right font-mono font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
                     {feature?.name}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-[var(--text-secondary)]">Environment</span>
-                  <span className="font-medium text-[var(--text-primary)]">{env?.name}</span>
+                <div className="flex justify-between gap-3">
+                  <span className="shrink-0 text-[var(--text-secondary)]">Environment</span>
+                  <span className="min-w-0 text-right font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
+                    {env?.name}
+                  </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-[var(--text-secondary)]">Change type</span>
-                  <span className="font-mono text-[12px] text-[var(--text-primary)]">
+                <div className="flex justify-between gap-3">
+                  <span className="shrink-0 text-[var(--text-secondary)]">Change type</span>
+                  <span className="min-w-0 text-right font-mono text-[12px] text-[var(--text-primary)] [overflow-wrap:anywhere]">
                     {proposedState?.enabled && rolloutPercentage < 100
                       ? `PARTIAL_ROLLOUT (${rolloutPercentage}%)`
                       : proposedChange?.type || 'ENV_DEFAULT'}
                   </span>
                 </div>
                 {targetSegment && (
-                  <div className="flex justify-between">
-                    <span className="text-[var(--text-secondary)]">Target segment</span>
-                    <span className="font-mono text-[12px] text-[var(--text-primary)]">
+                  <div className="flex justify-between gap-3">
+                    <span className="shrink-0 text-[var(--text-secondary)]">Target segment</span>
+                    <span className="min-w-0 text-right font-mono text-[12px] text-[var(--text-primary)] [overflow-wrap:anywhere]">
                       {targetSegment.name}
                     </span>
                   </div>

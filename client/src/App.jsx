@@ -38,6 +38,7 @@ import {
   getOverridesSignature,
   getLiveStatusBadgeClass,
 } from './utils/flagStatus'
+import { parseAppRoute, buildDashboardPath } from './utils/routes'
 
 const getDemoSiteUrl = () => {
   if (import.meta.env.VITE_DEMO_SITE_URL) return import.meta.env.VITE_DEMO_SITE_URL
@@ -67,7 +68,12 @@ const DEFAULT_PLAN_LAYOUT = {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('plan') // 'plan' | 'trace' | 'drift' | 'activity'
+  const [pathname, setPathname] = useState(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/',
+  )
+  const [activeTab, setActiveTab] = useState(() =>
+    typeof window !== 'undefined' ? parseAppRoute(window.location.pathname).tab : 'plan',
+  ) // 'plan' | 'trace' | 'drift' | 'activity'
   const [overview, setOverview] = useState(null)
   const [isOverviewLoading, setIsOverviewLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -76,9 +82,6 @@ export default function App() {
   // Auth session & Home/Login/Register routing state
   const [authState, setAuthState] = useState('checking') // 'checking' | 'authenticated' | 'logged_out'
   const [sessionInfo, setSessionInfo] = useState(null)
-  const [pathname, setPathname] = useState(() =>
-    typeof window !== 'undefined' ? window.location.pathname : '/',
-  )
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false)
   const [isLoggingOut, setIsLoggingOut] = useState(false)
 
@@ -161,6 +164,8 @@ export default function App() {
   const [proposedEnabled, setProposedEnabled] = useState(true)
   const [activeSegmentOverride, setActiveSegmentOverride] = useState('')
   const [rolloutPercentage, setRolloutPercentage] = useState(100)
+  const [rolloutInputText, setRolloutInputText] = useState('100')
+  const [isEditingRolloutInput, setIsEditingRolloutInput] = useState(false)
 
   // Agent prompt state
   const [agentPrompt, setAgentPrompt] = useState('')
@@ -352,17 +357,52 @@ export default function App() {
     [addToast, applyLiveConfigToControls],
   )
 
-  const navigateTo = useCallback((nextPath) => {
-    if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
-      window.history.pushState({}, '', nextPath)
-    }
-    setPathname(nextPath)
-  }, [])
+  const currentPath = pathname.replace(/\/+$/, '') || '/'
+  const currentRoute = useMemo(() => parseAppRoute(currentPath), [currentPath])
+  const resolvedUserToken =
+    sessionInfo?.userToken || currentRoute.userToken || 'session'
+
+  const navigateTo = useCallback(
+    (nextPath, { replace = false } = {}) => {
+      const parsed = parseAppRoute(nextPath)
+      const finalPath =
+        parsed.view === 'dashboard'
+          ? buildDashboardPath(
+              parsed.tab,
+              sessionInfo?.userToken || parsed.userToken || currentRoute.userToken || 'session',
+            )
+          : nextPath
+      if (parsed.view === 'dashboard') {
+        setActiveTab(parsed.tab)
+      }
+      if (typeof window !== 'undefined' && window.location.pathname !== finalPath) {
+        if (replace) {
+          window.history.replaceState({}, '', finalPath)
+        } else {
+          window.history.pushState({}, '', finalPath)
+        }
+      }
+      setPathname(finalPath)
+    },
+    [sessionInfo?.userToken, currentRoute.userToken],
+  )
+
+  const selectDashboardTab = useCallback(
+    (tab, opts = {}) => {
+      navigateTo(buildDashboardPath(tab, resolvedUserToken), opts)
+    },
+    [navigateTo, resolvedUserToken],
+  )
 
   useEffect(() => {
     let active = true
     const onPopState = () => {
-      setPathname(window.location.pathname)
+      const nextPath = window.location.pathname
+      setPathname(nextPath)
+      const parsed = parseAppRoute(nextPath)
+      if (parsed.view === 'dashboard') {
+        setActiveTab(parsed.tab)
+      }
     }
     window.addEventListener('popstate', onPopState)
 
@@ -374,17 +414,30 @@ export default function App() {
           hasVault: Boolean(data.hasVault),
           vaultExpiresAt: data.vaultExpiresAt || null,
           projectNameHint: data.projectNameHint || '',
+          userToken: data.userToken || '',
         })
-        if (data.authenticated === false || (data.serverConfigured === false && !data.hasVault)) {
-          setAuthState('logged_out')
-          if (window.location.pathname === '/dashboard') {
-            const targetRoute = data.serverConfigured === false && !data.hasVault ? '/register' : '/login'
-            window.history.replaceState({}, '', targetRoute)
-            setPathname(targetRoute)
+          if (data.authenticated === false || (data.serverConfigured === false && !data.hasVault)) {
+            setAuthState('logged_out')
+            if (parseAppRoute(window.location.pathname).view === 'dashboard') {
+              const targetRoute = data.serverConfigured === false && !data.hasVault ? '/register' : '/login'
+              window.history.replaceState({}, '', targetRoute)
+              setPathname(targetRoute)
+            }
+          } else {
+            const curRoute = parseAppRoute(window.location.pathname)
+            if (curRoute.view === 'dashboard') {
+              const canonical = buildDashboardPath(
+                curRoute.tab,
+                data.userToken || curRoute.userToken || 'session',
+              )
+              setActiveTab(curRoute.tab)
+              if (window.location.pathname.replace(/\/+$/, '') !== canonical) {
+                window.history.replaceState({}, '', canonical)
+                setPathname(canonical)
+              }
+            }
+            setAuthState('authenticated')
           }
-        } else {
-          setAuthState('authenticated')
-        }
       })
       .catch(() => {
         if (active) setAuthState('authenticated')
@@ -396,13 +449,11 @@ export default function App() {
     }
   }, [])
 
-  const currentPath = pathname.replace(/\/+$/, '') || '/'
-
   useEffect(() => {
-    if (authState === 'authenticated' && currentPath === '/dashboard' && !hasOverviewRef.current) {
+    if (authState === 'authenticated' && currentRoute.view === 'dashboard' && !hasOverviewRef.current) {
       fetchOverview(false)
     }
-  }, [authState, currentPath, fetchOverview])
+  }, [authState, currentRoute.view, fetchOverview])
 
   const handleConfirmLogout = async () => {
     setIsLoggingOut(true)
@@ -431,7 +482,7 @@ export default function App() {
     }
   }
 
-  const handleLoginSuccess = () => {
+  const handleLoginSuccess = (data) => {
     hasOverviewRef.current = false
     didInitProposedRef.current = false
     selectedEnvKeyRef.current = ''
@@ -439,9 +490,16 @@ export default function App() {
     setSelectedEnvKey('')
     setSelectedFeatureId('')
     setError(null)
+    const nextToken = data?.userToken || sessionInfo?.userToken || 'session'
+    if (data?.userToken) {
+      setSessionInfo((prev) => ({
+        ...(prev || {}),
+        userToken: data.userToken,
+      }))
+    }
     setActiveTab('plan')
     setAuthState('authenticated')
-    navigateTo('/dashboard')
+    navigateTo(buildDashboardPath('plan', nextToken))
     addToast({
       title: 'Signed in to FlagPlan',
       description: 'Workspace unlocked.',
@@ -460,14 +518,16 @@ export default function App() {
     setSimResults(null)
     setAiReview(null)
     setError(null)
+    const nextToken = data?.userToken || 'session'
     setActiveTab('plan')
     setSessionInfo({
       hasVault: true,
       vaultExpiresAt: data?.vaultExpiresAt || null,
       projectNameHint: data?.project?.name || '',
+      userToken: data?.userToken || '',
     })
     setAuthState('authenticated')
-    navigateTo('/dashboard')
+    navigateTo(buildDashboardPath('plan', nextToken))
     addToast({
       title: data?.projectCreated ? 'Created Flagsmith project' : 'Encrypted workspace ready',
       description: data?.project?.name
@@ -488,7 +548,7 @@ export default function App() {
       setOverview(null)
       setSimResults(null)
       setAiReview(null)
-      setSessionInfo({ hasVault: false, vaultExpiresAt: null, projectNameHint: '' })
+      setSessionInfo({ hasVault: false, vaultExpiresAt: null, projectNameHint: '', userToken: '' })
       setAuthState('logged_out')
       navigateTo('/login')
       addToast({
@@ -892,7 +952,7 @@ export default function App() {
 
   const handleSelectUserFromCanvas = (userId) => {
     setTraceUserId(userId)
-    setActiveTab('trace')
+    selectDashboardTab('trace')
     addToast({
       title: `Inspecting ${userId}`,
       description: 'Opened identity evaluation trace.',
@@ -936,7 +996,7 @@ export default function App() {
     setProposedEnabled(targetEnabled)
     setActiveSegmentOverride('')
     setRolloutPercentage(100)
-    setActiveTab('plan')
+    selectDashboardTab('plan')
     addToast({
       title: 'Sync plan staged',
       description: 'Preview blast radius before opening the approval sheet.',
@@ -991,9 +1051,9 @@ export default function App() {
 
   const diffSummarySlot = (
     <div className="grid grid-cols-2 gap-2.5">
-      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] p-3">
+      <div className="min-w-0 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] p-3">
         <div className="text-[11px] font-medium text-[var(--text-tertiary)]">Before (live)</div>
-        <div className="mt-1 text-[14px] font-semibold text-[var(--text-primary)]">
+        <div className="mt-1 text-[14px] font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]">
           {targetSegmentObj && liveSegmentOverride
             ? liveSegmentOverride.enabled
               ? 'Enabled'
@@ -1004,7 +1064,7 @@ export default function App() {
                 ? 'Enabled'
                 : 'Disabled'}
         </div>
-        <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+        <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-secondary)] [overflow-wrap:anywhere]">
           {targetSegmentObj && liveSegmentOverride
             ? `${targetSegmentObj.name} override`
             : currentFlagLiveStatus.status === 'PARTIAL'
@@ -1012,16 +1072,16 @@ export default function App() {
               : `${currentEnv?.name} default`}
         </div>
       </div>
-      <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-selected)] p-3">
+      <div className="min-w-0 rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-selected)] p-3">
         <div className="text-[11px] font-medium text-[var(--accent)]">After (proposed)</div>
         <div
-          className={`mt-1 text-[14px] font-semibold ${
+          className={`mt-1 text-[14px] font-semibold [overflow-wrap:anywhere] ${
             proposedEnabled ? 'text-[var(--sem-on-text)]' : 'text-[var(--sem-off-text)]'
           }`}
         >
           {proposedEnabled ? `Enabled (${rolloutPercentage}%)` : 'Disabled'}
         </div>
-        <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+        <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-secondary)] [overflow-wrap:anywhere]">
           {targetSegmentObj
             ? `Segment: ${targetSegmentObj.name}`
             : simResults?.summary
@@ -1255,18 +1315,78 @@ export default function App() {
                       ? 'text-[var(--sem-off-text)]'
                       : 'text-[var(--sem-critical-text)]'
 
+              const commitRolloutInput = () => {
+                const digits = rolloutInputText.replace(/[^0-9]/g, '')
+                if (digits !== '') {
+                  const clamped = Math.min(100, Math.max(1, Number(digits)))
+                  setRolloutPercentage(clamped)
+                  setRolloutInputText(String(clamped))
+                } else {
+                  setRolloutInputText(String(rolloutPercentage))
+                }
+                setIsEditingRolloutInput(false)
+              }
+
               return (
                 <div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="rollout-slider"
                       className="text-[12px] font-medium text-[var(--text-secondary)]"
                     >
                       Rollout exposure
                     </label>
-                    <span className={`font-mono text-[13px] font-semibold tabular-nums ${pctToneClass}`}>
-                      {displayPct}%
-                    </span>
+                    <div
+                      className={`inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel-subtle)] px-2 py-0.5 transition-colors focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20 ${
+                        !proposedEnabled ? 'cursor-not-allowed opacity-60' : ''
+                      }`}
+                    >
+                      <input
+                        id="rollout-percentage-input"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={3}
+                        aria-label="Rollout exposure percentage"
+                        disabled={!proposedEnabled}
+                        value={
+                          proposedEnabled && isEditingRolloutInput
+                            ? rolloutInputText
+                            : String(displayPct)
+                        }
+                        onFocus={(e) => {
+                          setRolloutInputText(String(displayPct))
+                          setIsEditingRolloutInput(true)
+                          e.target.select()
+                        }}
+                        onChange={(e) => {
+                          const digits = e.target.value.replace(/[^0-9]/g, '')
+                          setRolloutInputText(digits)
+                          if (digits !== '') {
+                            const parsed = Number(digits)
+                            if (Number.isFinite(parsed)) {
+                              setRolloutPercentage(Math.min(100, Math.max(1, parsed)))
+                            }
+                          }
+                        }}
+                        onBlur={commitRolloutInput}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            commitRolloutInput()
+                            e.currentTarget.blur()
+                          } else if (e.key === 'Escape') {
+                            setRolloutInputText(String(rolloutPercentage))
+                            setIsEditingRolloutInput(false)
+                            e.currentTarget.blur()
+                          }
+                        }}
+                        className={`w-8 bg-transparent text-right font-mono text-[13px] font-semibold tabular-nums outline-none disabled:cursor-not-allowed ${pctToneClass}`}
+                      />
+                      <span
+                        className={`ml-0.5 select-none font-mono text-[13px] font-semibold ${pctToneClass}`}
+                      >
+                        %
+                      </span>
+                    </div>
                   </div>
                   <div className="relative mt-2.5 flex h-5 w-full items-center">
                     <div
@@ -1294,7 +1414,11 @@ export default function App() {
                       max="100"
                       value={proposedEnabled ? rolloutPercentage : 1}
                       disabled={!proposedEnabled}
-                      onChange={(e) => setRolloutPercentage(Number(e.target.value))}
+                      onChange={(e) => {
+                        const nextPct = Number(e.target.value)
+                        setRolloutPercentage(nextPct)
+                        setRolloutInputText(String(nextPct))
+                      }}
                       className="mac-slider mac-slider-overlay absolute inset-0 w-full disabled:cursor-not-allowed disabled:opacity-40"
                     />
                   </div>
@@ -1373,7 +1497,7 @@ export default function App() {
     )
   }
 
-  if (currentPath === '/') {
+  if (currentRoute.view === 'landing' || currentRoute.view === 'unknown') {
     return (
       <>
         <LandingPage
@@ -1387,7 +1511,7 @@ export default function App() {
     )
   }
 
-  if (currentPath === '/register') {
+  if (currentRoute.view === 'register') {
     return (
       <>
         <RegisterView
@@ -1402,7 +1526,7 @@ export default function App() {
     )
   }
 
-  if (authState === 'logged_out' || currentPath === '/home' || currentPath === '/login') {
+  if (authState === 'logged_out' || currentRoute.view === 'login') {
     return (
       <>
         <HomeLoginView
@@ -1411,7 +1535,7 @@ export default function App() {
           isAlreadySignedIn={authState === 'authenticated'}
           sessionInfo={sessionInfo}
           onGoToHome={() => navigateTo('/')}
-          onGoToWorkspace={() => navigateTo('/dashboard')}
+          onGoToWorkspace={() => selectDashboardTab('plan')}
           onGoToRegister={() => navigateTo('/register')}
           onClearVault={handleClearVault}
           onLoginSuccess={handleLoginSuccess}
@@ -1478,7 +1602,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => selectDashboardTab(item.id)}
                   className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 text-[14px] font-medium transition-colors duration-200 ${
                     isActive
                       ? 'bg-[var(--bg-selected)] font-semibold text-[var(--accent)]'
@@ -1574,7 +1698,7 @@ export default function App() {
                     <button
                       key={tab.id}
                       type="button"
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() => selectDashboardTab(tab.id)}
                       className={`rounded-md px-3 py-1.5 transition-all ${
                         activeTab === tab.id
                           ? 'bg-[var(--bg-panel)] font-semibold text-[var(--text-primary)] shadow-2xs'
@@ -1703,7 +1827,7 @@ export default function App() {
               selectedEnvKey={selectedEnvKey}
               selectedEnvName={currentEnv?.name}
               syncToken={overview}
-              onBackToSimulator={() => setActiveTab('plan')}
+              onBackToSimulator={() => selectDashboardTab('plan')}
             />
           ) : activeTab === 'drift' ? (
             <DriftView overview={overview} onPlanSync={handlePlanSync} />
@@ -1761,10 +1885,10 @@ export default function App() {
         isOpen={isCmdOpen}
         onClose={() => setIsCmdOpen(false)}
         features={overview?.features || []}
-        onSelectScreen={(tab) => setActiveTab(tab)}
+        onSelectScreen={(tab) => selectDashboardTab(tab)}
         onSelectFeature={(id) => {
           handleFeatureChange(id)
-          setActiveTab('plan')
+          selectDashboardTab('plan')
         }}
         onSelectUser={handleSelectUserFromCanvas}
         theme={theme}
